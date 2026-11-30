@@ -88,3 +88,12 @@
 "Granted" = "Разрешено";
 "Not granted" = "Не разрешено";
 "Permissions…" = "Разрешения…";
+"Click to edit screenshot" = "Нажмите, чтобы открыть редактор";
+"Dismiss screenshot preview" = "Закрыть миниатюру";
+"Screenshot Editor" = "Редактор скриншотов";
+"Blur (F)" = "Размытие (F)";
+"Erase and blend with background (G)" = "Стереть и заполнить фоном (G)";
+"Erase annotations (U)" = "Стереть пометки (U)";
+"Zoom out (⌘−)" = "Уменьшить (⌘−)";
+"Reset zoom (⌘0)" = "Вернуть исходный масштаб (⌘0)";
+"Zoom in (⌘+)" = "Увеличить (⌘+)";

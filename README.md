@@ -52,6 +52,10 @@ From the menu (menu-bar icon) you can:
 
 Press the hotkey (default `⌘⇧2`): the screen freezes, select an area with the mouse, and the image lands on the clipboard. Requires macOS 14+.
 
+After copying or saving, the thumbnail appears in the bottom-right corner of the display for 10 seconds. Click it to open the screenshot in the editor. Press `⌘C` to copy the edited image or `⌘S` to save it to your folder.
+
+Zoom in the editor with `+` and `−` or pinch on a trackpad, then scroll to move around the image. Click the percentage or press `⌘0` to reset the view. Hover over a tool to see its name and shortcut.
+
 In the menu, under **Screenshots**:
 - **Enabled** — turn the feature on or off;
 - **Capture area** — same as the hotkey;
@@ -74,6 +78,8 @@ Tip: hold `⌥` while releasing the mouse to open the drawing panel even in **Co
 | `⌘Z` | undo |
 | `⌘A` | select the whole screen |
 | `V` `B` `L` `A` `R` `E` `M` `T` `X` | select, pencil, line, arrow, rectangle, ellipse, marker, text, pixelate |
+| `F` / `G` | blur / erase and blend with the background. Select a tool and drag a rectangle. Erase samples the colors just outside it and works best on solid colors and smooth gradients |
+| `U` | annotation eraser. Click an annotation or drag across several to remove them |
 | `⇧` while drawing | square / circle, lines at 45° |
 | arrows (`⇧` + arrows) | move the cursor by 1 (10) px |
 | right-click | clear the selection, again to close |

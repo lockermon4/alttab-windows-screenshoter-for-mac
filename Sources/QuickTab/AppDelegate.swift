@@ -267,6 +267,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleScreenshots() {
         ScreenshotSettings.enabled.toggle()
+        if !ScreenshotSettings.enabled { ScreenshotController.shared.dismissPreview() }
         if ScreenshotSettings.enabled && !ScreenshotController.shared.hasPermission {
             Previews.shared.requestPermission()
         }

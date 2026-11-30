@@ -1,8 +1,10 @@
 import AppKit
 
 /// Окно со стоп-кадром одного монитора.
-final class ScreenshotOverlayWindow: NSWindow {
+final class ScreenshotOverlayWindow: NSWindow, NSWindowDelegate {
     let overlayView: ScreenshotOverlayView
+    var onClose: ((ScreenshotOverlayWindow) -> Void)?
+    var restoreFocusOnClose = true
 
     init(screen: NSScreen, image: CGImage, controller: ScreenshotController) {
         let size = screen.frame.size
@@ -17,11 +19,78 @@ final class ScreenshotOverlayWindow: NSWindow {
         isReleasedWhenClosed = false
         acceptsMouseMovedEvents = true
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        contentView = canvas(with: image)
+    }
 
-        // Картинка — фоном через слой (рисует GPU), поверх прозрачный слой с выделением и рисунками.
+    init(editorImage image: CGImage, scale: CGFloat, screen: NSScreen, controller: ScreenshotController) {
+        let visible = screen.visibleFrame
+        let inset: CGFloat = 16
+        let zoomBarHeight: CGFloat = 36
+        let natural = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
+        let fit = min(1, max(1, visible.width - 64) / natural.width,
+                      max(1, visible.height - 164) / natural.height)
+        let displayed = CGSize(width: natural.width * fit, height: natural.height * fit)
+        let canvasSize = CGSize(width: max(min(680, visible.width - 32), displayed.width + inset * 2),
+                                height: max(80, displayed.height + inset * 2))
+        let imageRect = CGRect(x: (canvasSize.width - displayed.width) / 2,
+                               y: (canvasSize.height - displayed.height) / 2,
+                               width: displayed.width, height: displayed.height)
+        overlayView = ScreenshotOverlayView(frame: CGRect(origin: .zero, size: canvasSize), image: image,
+                                            controller: controller, editorImageRect: imageRect, originalScale: scale)
+        let toolbar = overlayView.toolbar
+        let footerHeight = toolbar.frame.height + 8
+        let size = CGSize(width: canvasSize.width, height: canvasSize.height + footerHeight + zoomBarHeight)
+        let frame = CGRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2,
+                           width: size.width, height: size.height)
+        super.init(contentRect: frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        title = NSLocalizedString("Screenshot Editor", comment: "")
+        backgroundColor = NSColor(white: 0.16, alpha: 1)
+        isReleasedWhenClosed = false
+        acceptsMouseMovedEvents = true
+        collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        delegate = self
+
+        let root = NSView(frame: CGRect(origin: .zero, size: size))
+        let scroll = NSScrollView(frame: CGRect(x: 0, y: footerHeight, width: canvasSize.width, height: canvasSize.height))
+        scroll.scrollerStyle = .overlay
+        scroll.hasHorizontalScroller = true
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.allowsMagnification = true
+        scroll.minMagnification = 1
+        scroll.maxMagnification = 8
+        scroll.documentView = canvas(with: image)
+        root.addSubview(scroll)
+        editorScrollView = scroll
+
+        toolbar.setFrameOrigin(CGPoint(x: max(0, (size.width - toolbar.frame.width) / 2), y: 4))
+        root.addSubview(toolbar)
+        let zoomBar = makeZoomBar()
+        zoomBar.setFrameOrigin(CGPoint(x: size.width - zoomBar.frame.width - 12,
+                                       y: size.height - (zoomBarHeight + zoomBar.frame.height) / 2))
+        root.addSubview(zoomBar)
+        contentView = root
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(updateZoomLabel),
+                                               name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        updateZoomLabel()
+        overlayView.selectAll()
+    }
+
+    private var editorScrollView: NSScrollView?
+    private var zoomLabel: NSButton?
+
+    func windowWillClose(_ notification: Notification) {
+        onClose?(self)
+    }
+
+    private func canvas(with image: CGImage) -> NSView {
+        let size = overlayView.frame.size
+        let rect = overlayView.imageRect
         let container = NSView(frame: CGRect(origin: .zero, size: size))
         container.wantsLayer = true
-        let bg = NSView(frame: container.bounds)
+        let bg = NSView(frame: CGRect(x: rect.minX, y: size.height - rect.maxY, width: rect.width, height: rect.height))
         bg.wantsLayer = true
         bg.layer?.contents = image
         bg.layer?.contentsGravity = .resize
@@ -29,7 +98,47 @@ final class ScreenshotOverlayWindow: NSWindow {
         container.addSubview(bg)
         overlayView.autoresizingMask = [.width, .height]
         container.addSubview(overlayView)
-        contentView = container
+        return container
+    }
+
+    private func makeZoomBar() -> NSStackView {
+        let out = NSButton(title: "−", target: self, action: #selector(zoomOut))
+        let reset = NSButton(title: "100%", target: self, action: #selector(resetZoom))
+        let zoomIn = NSButton(title: "+", target: self, action: #selector(increaseZoom))
+        out.toolTip = NSLocalizedString("Zoom out (⌘−)", comment: "")
+        reset.toolTip = NSLocalizedString("Reset zoom (⌘0)", comment: "")
+        zoomIn.toolTip = NSLocalizedString("Zoom in (⌘+)", comment: "")
+        for button in [out, reset, zoomIn] {
+            button.setAccessibilityLabel(button.toolTip)
+            button.bezelStyle = .rounded
+        }
+        reset.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        reset.widthAnchor.constraint(equalToConstant: 65).isActive = true
+        zoomLabel = reset
+        let bar = NSStackView(views: [out, reset, zoomIn])
+        bar.spacing = 4
+        bar.setFrameSize(bar.fittingSize)
+        return bar
+    }
+
+    @objc func zoomOut() { setZoom(factor: 0.8) }
+    @objc func increaseZoom() { setZoom(factor: 1.25) }
+    @objc func resetZoom() {
+        editorScrollView?.magnification = 1
+        updateZoomLabel()
+    }
+
+    private func setZoom(factor: CGFloat) {
+        guard let scroll = editorScrollView else { return }
+        let visible = scroll.documentVisibleRect
+        let zoom = min(scroll.maxMagnification, max(scroll.minMagnification, scroll.magnification * factor))
+        scroll.setMagnification(zoom, centeredAt: CGPoint(x: visible.midX, y: visible.midY))
+        updateZoomLabel()
+    }
+
+    @objc private func updateZoomLabel() {
+        guard let zoom = editorScrollView?.magnification else { return }
+        zoomLabel?.title = "\(Int((zoom * 100).rounded()))%"
     }
 
     override var canBecomeKey: Bool { true }
@@ -38,9 +147,15 @@ final class ScreenshotOverlayWindow: NSWindow {
 
 /// Выделение, рисование, лупа. Координаты — точки, начало в левом верхнем углу (isFlipped).
 final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
-    enum Tool { case pen, line, arrow, rect, ellipse, marker, text, pixelate }
+    enum Tool {
+        case pen, line, arrow, rect, ellipse, marker, text, pixelate, blur, erase, eraser
+
+        var isImageEffect: Bool { self == .pixelate || self == .blur || self == .erase }
+        var usesRectangle: Bool { self == .rect || self == .ellipse || isImageEffect }
+    }
     enum Handle: CaseIterable { case tl, t, tr, r, br, b, bl, l }
-    private enum Mode { case none, selecting, moving, resizing, drawing }
+    private enum Mode { case none, selecting, moving, resizing, drawing, erasing }
+    private enum UndoStep { case draw, erase([Shape]) }
 
     struct Shape {
         var tool: Tool
@@ -48,6 +163,13 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
         var width: CGFloat
         var points: [CGPoint]
         var text = ""
+        var patch: CGImage?
+        var patchRect: CGRect = .zero
+        var patchPixels: CGRect?
+
+        var textAttributes: [NSAttributedString.Key: Any] {
+            [.font: NSFont.boldSystemFont(ofSize: 14 + width * 3), .foregroundColor: color]
+        }
 
         var rect: CGRect {
             guard let a = points.first, let b = points.last else { return .zero }
@@ -59,7 +181,10 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
     static let widths: [CGFloat] = [2, 4, 8]
 
     let image: CGImage
+    let imageRect: CGRect
     let scale: CGFloat
+    private let outputScale: CGFloat
+    private let isEditor: Bool
     private unowned let controller: ScreenshotController
 
     private(set) var sel: CGRect = .zero
@@ -71,24 +196,30 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
     private(set) var colorIndex = 0
     private(set) var widthIndex = 1
     private var shapes: [Shape] = []
+    private var undoSteps: [UndoStep] = []
+    private var erasedFrom: [Shape]?
     private var current: Shape?
     private var mouse: CGPoint = CGPoint(x: -1000, y: -1000)
     private var textField: NSTextField?
     private var textOrigin: CGPoint = .zero
-    private let toolbar = ScreenshotToolbar()
+    let toolbar = ScreenshotToolbar()
 
     var color: NSColor { Self.colors[colorIndex] }
     var lineWidth: CGFloat { Self.widths[widthIndex] }
 
-    init(frame: CGRect, image: CGImage, controller: ScreenshotController) {
+    init(frame: CGRect, image: CGImage, controller: ScreenshotController,
+         editorImageRect: CGRect? = nil, originalScale: CGFloat? = nil) {
         self.image = image
         self.controller = controller
-        scale = CGFloat(image.width) / max(1, frame.width)
+        isEditor = editorImageRect != nil
+        imageRect = editorImageRect ?? CGRect(origin: .zero, size: frame.size)
+        scale = CGFloat(image.width) / imageRect.width
+        outputScale = originalScale ?? scale
         super.init(frame: frame)
         wantsLayer = true
         toolbar.overlay = self
         toolbar.isHidden = true
-        addSubview(toolbar)
+        if !isEditor { addSubview(toolbar) }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -123,15 +254,18 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
         if sel.isEmpty {
             ctx.fill(bounds)
         } else {
-            ctx.addRect(bounds)
-            ctx.addRect(sel)
-            ctx.fillPath(using: .evenOdd)
+            if !isEditor {
+                ctx.addRect(bounds)
+                ctx.addRect(sel)
+                ctx.fillPath(using: .evenOdd)
+            }
 
             ctx.saveGState()
             ctx.clip(to: sel)
             drawShapes(shapes + (current.map { [$0] } ?? []), ctx: ctx)
             ctx.restoreGState()
 
+            guard !isEditor else { return }
             ctx.setStrokeColor(NSColor.systemBlue.cgColor)
             ctx.setLineWidth(1)
             ctx.stroke(sel.insetBy(dx: 0.5, dy: 0.5))
@@ -194,14 +328,21 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
             case .ellipse:
                 ctx.strokeEllipse(in: s.rect)
             case .text:
-                let font = NSFont.boldSystemFont(ofSize: 14 + s.width * 3)
-                NSAttributedString(string: s.text, attributes: [.font: font, .foregroundColor: s.color])
+                NSAttributedString(string: s.text, attributes: s.textAttributes)
                     .draw(at: CGPoint(x: a.x + 2, y: a.y + 1))
-            case .pixelate:
-                if let px = pixelated(s.rect) {
+            case .pixelate, .blur, .erase:
+                if let patch = s.patch {
+                    if s.tool == .pixelate { ctx.interpolationQuality = .none }
+                    drawUpright(patch, in: s.patchRect, ctx: ctx)
+                } else {
+                    ctx.setStrokeColor(NSColor.white.cgColor)
                     ctx.interpolationQuality = .none
-                    drawUpright(px, in: s.rect, ctx: ctx)
+                    ctx.setLineWidth(1)
+                    ctx.setLineDash(phase: 0, lengths: [5, 3])
+                    ctx.stroke(s.rect)
                 }
+            case .eraser:
+                break
             }
             ctx.restoreGState()
         }
@@ -244,28 +385,18 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
     }
 
     private func pixelRect(_ r: CGRect) -> CGRect {
-        CGRect(x: r.minX * scale, y: r.minY * scale, width: r.width * scale, height: r.height * scale)
+        guard !r.isNull, !r.isEmpty else { return .null }
+        return CGRect(x: (r.minX - imageRect.minX) * scale, y: (r.minY - imageRect.minY) * scale,
+               width: r.width * scale, height: r.height * scale)
             .integral
             .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
-    }
-
-    private func pixelated(_ r: CGRect) -> CGImage? {
-        let pr = pixelRect(r)
-        guard pr.width >= 2, pr.height >= 2, let crop = image.cropping(to: pr) else { return nil }
-        let block = max(4, 10 * scale)
-        let w = max(1, Int(pr.width / block)), h = max(1, Int(pr.height / block))
-        guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-                                space: CGColorSpaceCreateDeviceRGB(),
-                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        c.interpolationQuality = .medium
-        c.draw(crop, in: CGRect(x: 0, y: 0, width: w, height: h))
-        return c.makeImage()
     }
 
     // MARK: - Лупа и цвет под курсором
 
     private func pixelUnderMouse() -> (x: Int, y: Int) {
-        (min(max(0, Int(mouse.x * scale)), image.width - 1), min(max(0, Int(mouse.y * scale)), image.height - 1))
+        (min(max(0, Int((mouse.x - imageRect.minX) * scale)), image.width - 1),
+         min(max(0, Int((mouse.y - imageRect.minY) * scale)), image.height - 1))
     }
 
     private func hexColor(x: Int, y: Int) -> String {
@@ -377,12 +508,17 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
             finish(.copy)
             return
         }
+        if isEditor && (tool == nil || !imageRect.contains(p)) { return }
         commitText()
         controller.focus(self)
 
         if !sel.isEmpty, let t = tool {
             if t == .text {
                 startText(at: p)
+            } else if t == .eraser {
+                mode = .erasing
+                dragStart = p
+                eraseAnnotations(at: p)
             } else {
                 current = Shape(tool: t, color: color, width: lineWidth, points: [p])
                 mode = .drawing
@@ -398,6 +534,7 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
             NSCursor.closedHand.set()
         } else {
             shapes.removeAll()
+            undoSteps.removeAll()
             mode = .selecting
             sel = CGRect(origin: p, size: .zero)
         }
@@ -433,7 +570,7 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
                 var q = p
                 if e.modifierFlags.contains(.shift), let a = c.points.first {
                     let dx = p.x - a.x, dy = p.y - a.y
-                    if c.tool == .rect || c.tool == .ellipse || c.tool == .pixelate {
+                    if c.tool.usesRectangle {
                         let d = max(abs(dx), abs(dy))
                         q = CGPoint(x: a.x + (dx >= 0 ? d : -d), y: a.y + (dy >= 0 ? d : -d))
                     } else {
@@ -446,6 +583,8 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
                 if c.points.count == 1 { c.points.append(q) } else { c.points[c.points.count - 1] = q }
             }
             current = c
+        case .erasing:
+            eraseAnnotations(at: p)
         case .none:
             break
         }
@@ -453,9 +592,16 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
     }
 
     override func mouseUp(with e: NSEvent) {
-        if mode == .drawing, let c = current {
-            if c.points.count > 1 { shapes.append(c) }
+        if mode == .drawing, var c = current {
             current = nil
+            if c.points.count > 1 {
+                if !c.tool.isImageEffect || applyImageEffect(to: &c, over: shapes) { append(c) }
+                else { NSSound.beep() }
+            }
+        }
+        if mode == .erasing {
+            eraseAnnotations(at: clamp(convert(e.locationInWindow, from: nil)))
+            commitErasure()
         }
         let wasSelecting = mode == .selecting
         if (mode == .selecting || mode == .resizing) && (sel.width < 3 || sel.height < 3) {
@@ -489,11 +635,14 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        if sel.isEmpty { controller.closeAll() } else { resetSelection() }
+        if isEditor { setTool(nil) }
+        else if sel.isEmpty { cancel() }
+        else { resetSelection() }
     }
 
     private func updateCursor() {
-        if !toolbar.isHidden && toolbar.frame.contains(mouse) {
+        if !isEditor && !toolbar.isHidden && toolbar.frame.contains(mouse) ||
+            isEditor && (!imageRect.contains(mouse) || tool == nil) {
             NSCursor.arrow.set()
         } else if let t = tool, !sel.isEmpty {
             (t == .text ? NSCursor.iBeam : NSCursor.crosshair).set()
@@ -512,6 +661,8 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
         commitText()
         sel = .zero
         shapes.removeAll()
+        undoSteps.removeAll()
+        erasedFrom = nil
         current = nil
         mode = .none
         tool = nil
@@ -521,7 +672,7 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
 
     /// Выделить весь экран сразу (снимок всего экрана в режиме редактора).
     func selectAll() {
-        sel = bounds
+        sel = imageRect
         layoutToolbar()
         needsDisplay = true
     }
@@ -534,15 +685,16 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
             return
         }
         toolbar.refresh()
+        toolbar.isHidden = false
+        guard !isEditor else { return }
         let s = toolbar.frame.size
-        let x = min(max(0, sel.maxX - s.width), bounds.width - s.width)
+        let x = max(0, min(sel.maxX - s.width, bounds.width - s.width))
         var y = sel.maxY + 8
         if y + s.height > bounds.height {
             y = sel.minY - s.height - 8
             if y < 0 { y = sel.maxY - s.height - 8 }
         }
         toolbar.setFrameOrigin(CGPoint(x: x, y: y))
-        toolbar.isHidden = false
     }
 
     func setTool(_ t: Tool?) {
@@ -563,9 +715,82 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
     }
 
     func undo() {
-        guard !shapes.isEmpty else { return }
-        shapes.removeLast()
+        guard mode != .erasing, let step = undoSteps.popLast() else { return }
+        switch step {
+        case .draw: shapes.removeLast()
+        case .erase(let before): shapes = before
+        }
         needsDisplay = true
+    }
+
+    private func append(_ shape: Shape) {
+        shapes.append(shape)
+        undoSteps.append(.draw)
+    }
+
+    private func eraseAnnotations(at point: CGPoint) {
+        let magnification = enclosingScrollView?.magnification ?? 1
+        let radius = 7 / magnification
+        let start = dragStart
+        let delta = CGPoint(x: point.x - start.x, y: point.y - start.y)
+        let count = max(1, Int(ceil(hypot(delta.x, delta.y) / radius)))
+        let samples = (0...count).map { step in
+            let t = CGFloat(step) / CGFloat(count)
+            return CGPoint(x: start.x + delta.x * t, y: start.y + delta.y * t)
+        }.filter { sel.contains($0) }
+        dragStart = point
+        guard !samples.isEmpty else { return }
+        let kept = shapes.filter { shape in
+            guard let target = annotationHitArea(shape, radius: radius) else { return true }
+            return !samples.contains { target.contains($0) }
+        }
+        guard kept.count != shapes.count else { return }
+        if erasedFrom == nil { erasedFrom = shapes }
+        shapes = kept
+        needsDisplay = true
+    }
+
+    private func annotationHitArea(_ shape: Shape, radius: CGFloat) -> CGPath? {
+        guard !shape.tool.isImageEffect, let first = shape.points.first else { return nil }
+        if shape.tool == .text {
+            let size = (shape.text as NSString).size(withAttributes: shape.textAttributes)
+            let frame = CGRect(origin: CGPoint(x: first.x + 2, y: first.y + 1), size: size)
+            return CGPath(rect: frame.insetBy(dx: -radius, dy: -radius), transform: nil)
+        }
+        let path = CGMutablePath()
+        switch shape.tool {
+        case .rect: path.addRect(shape.rect)
+        case .ellipse: path.addEllipse(in: shape.rect)
+        default:
+            path.move(to: first)
+            path.addLines(between: shape.points)
+        }
+        let width = shape.tool == .marker ? shape.width * 5 : shape.width
+        let outline = CGMutablePath()
+        outline.addPath(path.copy(strokingWithWidth: width + 2 * radius, lineCap: .round, lineJoin: .round, miterLimit: 10))
+        if shape.tool == .arrow, let tip = shape.points.last {
+            let headRadius = (10 + shape.width * 3) * 0.6 + radius
+            outline.addEllipse(in: CGRect(x: tip.x - headRadius, y: tip.y - headRadius,
+                                          width: headRadius * 2, height: headRadius * 2))
+        }
+        return outline
+    }
+
+    private func commitErasure() {
+        guard let before = erasedFrom else { return }
+        erasedFrom = nil
+        // Effects contain pixels from earlier edits. Rebuild them without the erased marks.
+        var updated: [Shape] = []
+        for var shape in shapes {
+            if shape.tool.isImageEffect && !applyImageEffect(to: &shape, over: updated) {
+                shapes = before
+                NSSound.beep()
+                return
+            }
+            updated.append(shape)
+        }
+        shapes = updated
+        undoSteps.append(.erase(before))
     }
 
     // MARK: - Текст
@@ -605,7 +830,7 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
         let s = f.stringValue
         f.removeFromSuperview()
         if !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            shapes.append(Shape(tool: .text, color: color, width: lineWidth, points: [textOrigin], text: s))
+            append(Shape(tool: .text, color: color, width: lineWidth, points: [textOrigin], text: s))
         }
         window?.makeFirstResponder(self)
         needsDisplay = true
@@ -622,12 +847,13 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
 
     private static let toolKeys: [UInt16: Tool] = [
         11: .pen, 37: .line, 0: .arrow, 15: .rect, 14: .ellipse, 46: .marker, 17: .text, 7: .pixelate,
+        3: .blur, 5: .erase, 32: .eraser,
     ]
 
     override func keyDown(with e: NSEvent) {
         let cmd = e.modifierFlags.contains(.command)
         switch e.keyCode {
-        case 53: controller.closeAll(); return               // Esc
+        case 53: cancel(); return                            // Esc
         case 36, 76: finish(.copy); return                    // Return / Enter
         case 123, 124, 125, 126: nudgeCursor(e); return      // стрелки
         default: break
@@ -637,10 +863,10 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
             case 8: finish(.copy)                             // ⌘C
             case 1: finish(.save)                             // ⌘S
             case 6: undo()                                    // ⌘Z
-            case 0:                                           // ⌘A
-                sel = bounds
-                layoutToolbar()
-                needsDisplay = true
+            case 0: selectAll()                               // ⌘A
+            case 24 where isEditor, 69 where isEditor: (window as? ScreenshotOverlayWindow)?.increaseZoom()
+            case 27 where isEditor, 78 where isEditor: (window as? ScreenshotOverlayWindow)?.zoomOut()
+            case 29 where isEditor, 82 where isEditor: (window as? ScreenshotOverlayWindow)?.resetZoom()
             default: super.keyDown(with: e)
             }
             return
@@ -648,7 +874,7 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
         switch e.keyCode {
         case 8: // C — цвет под курсором
             let (x, y) = pixelUnderMouse()
-            controller.copyColor(hexColor(x: x, y: y))
+            controller.copyColor(hexColor(x: x, y: y), from: window)
         case 35: finish(.pin)  // P
         case 31: finish(.ocr)  // O
         case 9: setTool(nil)   // V
@@ -680,19 +906,54 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
 
     // MARK: - Готово
 
+    func cancel() {
+        controller.close(window)
+    }
+
     func finish(_ how: ScreenshotController.Finish) {
         guard !sel.isEmpty else { return }
+        if mode == .erasing { commitErasure() }
         commitText()
         guard let img = render(withShapes: how != .ocr) else { return }
-        var screenRect = convert(sel, to: nil)
+        let onScreen = isEditor ? sel.intersection(visibleRect) : sel
+        var screenRect = convert(onScreen.isEmpty ? visibleRect : onScreen, to: nil)
         if let w = window { screenRect = w.convertToScreen(screenRect) }
-        controller.finish(img, scale: scale, how: how, screenRect: screenRect)
+        controller.finish(img, scale: outputScale, how: how, screenRect: screenRect, from: window)
     }
 
     private func render(withShapes: Bool) -> CGImage? {
-        let pr = pixelRect(sel)
-        guard !pr.isEmpty, let crop = image.cropping(to: pr) else { return nil }
-        guard withShapes, !shapes.isEmpty else { return crop }
+        renderRegion(pixelRect(sel), shapes: withShapes ? shapes : [])
+    }
+
+    private func applyImageEffect(to shape: inout Shape, over earlierShapes: [Shape]) -> Bool {
+        let target = shape.patchPixels ?? pixelRect(shape.rect.intersection(sel))
+        guard !target.isNull, target.width >= 2, target.height >= 2 else { return false }
+        let radius = max(8, min(48, shape.width * 4 * scale))
+        let padding: CGFloat
+        switch shape.tool {
+        case .blur: padding = ceil(radius * 3)
+        case .erase: padding = 1
+        default: padding = 0
+        }
+        let imageBounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let region = target.insetBy(dx: -padding, dy: -padding).intersection(imageBounds)
+        guard let source = renderRegion(region, shapes: earlierShapes) else { return false }
+        let local = target.offsetBy(dx: -region.minX, dy: -region.minY)
+        switch shape.tool {
+        case .blur: shape.patch = ScreenshotEffects.blur(source, rect: local, radius: radius)
+        case .erase: shape.patch = ScreenshotEffects.erase(source, rect: local)
+        default: shape.patch = ScreenshotEffects.pixelate(source, block: max(4, 10 * scale))
+        }
+        shape.patchRect = CGRect(x: imageRect.minX + target.minX / scale,
+                                 y: imageRect.minY + target.minY / scale,
+                                 width: target.width / scale, height: target.height / scale)
+        shape.patchPixels = target
+        return shape.patch != nil
+    }
+
+    private func renderRegion(_ pr: CGRect, shapes: [Shape]) -> CGImage? {
+        guard !pr.isNull, !pr.isEmpty, let crop = image.cropping(to: pr) else { return nil }
+        guard !shapes.isEmpty else { return crop }
 
         let space: CGColorSpace
         if let cs = crop.colorSpace, cs.model == .rgb { space = cs }
@@ -700,13 +961,13 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
         guard let ctx = CGContext(data: nil, width: crop.width, height: crop.height, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: space,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-        else { return crop }
+        else { return nil }
         // Ось Y вниз — как в окне.
         ctx.translateBy(x: 0, y: CGFloat(crop.height))
         ctx.scaleBy(x: 1, y: -1)
         drawUpright(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height), ctx: ctx)
         ctx.scaleBy(x: scale, y: scale)
-        ctx.translateBy(x: -pr.minX / scale, y: -pr.minY / scale)
+        ctx.translateBy(x: -pr.minX / scale - imageRect.minX, y: -pr.minY / scale - imageRect.minY)
         ctx.clip(to: sel)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
@@ -723,12 +984,11 @@ final class ScreenshotToolbar: NSView {
     private var toolButtons: [(ScreenshotOverlayView.Tool?, NSButton)] = []
     private var colorButton: NSButton!
     private var widthButton: NSButton!
+    private let hoverLabel = NSTextField(labelWithString: "")
+    private weak var hoveredButton: NSButton?
 
     init() {
         super.init(frame: .zero)
-        wantsLayer = true
-        layer?.cornerRadius = 9
-        layer?.backgroundColor = NSColor(white: 0.12, alpha: 0.95).cgColor
 
         let stack = NSStackView()
         stack.orientation = .horizontal
@@ -745,6 +1005,9 @@ final class ScreenshotToolbar: NSView {
             (.marker, "highlighter", NSLocalizedString("Marker (M)", comment: "")),
             (.text, "textformat", NSLocalizedString("Text (T)", comment: "")),
             (.pixelate, "checkerboard.rectangle", NSLocalizedString("Pixelate (X)", comment: "")),
+            (.blur, "drop", NSLocalizedString("Blur (F)", comment: "")),
+            (.eraser, "eraser", NSLocalizedString("Erase annotations (U)", comment: "")),
+            (.erase, "rectangle.inset.filled", NSLocalizedString("Erase and blend with background (G)", comment: "")),
         ]
         for (i, (t, sym, tip)) in tools.enumerated() {
             let b = makeButton(sym, tip, #selector(toolClicked(_:)))
@@ -771,9 +1034,22 @@ final class ScreenshotToolbar: NSView {
         }
 
         let size = stack.fittingSize
-        stack.frame = CGRect(origin: .zero, size: size)
-        addSubview(stack)
-        setFrameSize(size)
+        let buttons = NSView(frame: CGRect(x: 0, y: 21, width: size.width, height: size.height))
+        buttons.wantsLayer = true
+        buttons.layer?.cornerRadius = 9
+        buttons.layer?.backgroundColor = NSColor(white: 0.12, alpha: 0.95).cgColor
+        stack.frame = buttons.bounds
+        buttons.addSubview(stack)
+        addSubview(buttons)
+        hoverLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        hoverLabel.textColor = .white
+        hoverLabel.alignment = .center
+        hoverLabel.wantsLayer = true
+        hoverLabel.layer?.backgroundColor = NSColor(white: 0.12, alpha: 0.95).cgColor
+        hoverLabel.layer?.cornerRadius = 5
+        hoverLabel.isHidden = true
+        addSubview(hoverLabel)
+        setFrameSize(CGSize(width: size.width, height: size.height + 21))
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -781,12 +1057,26 @@ final class ScreenshotToolbar: NSView {
     // Клики мимо кнопок не должны уходить в окно выделения.
     override func mouseDown(with event: NSEvent) {}
     override func rightMouseDown(with event: NSEvent) {}
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .arrow) }
 
     private func makeButton(_ symbol: String, _ tip: String, _ action: Selector) -> NSButton {
         let img = NSImage(systemSymbolName: symbol, accessibilityDescription: tip) ?? NSImage()
-        let b = NSButton(image: img, target: self, action: action)
+        let b = ScreenshotToolButton(image: img, target: self, action: action)
         b.isBordered = false
-        b.toolTip = tip
+        b.setAccessibilityLabel(tip)
+        b.onHover = { [weak self, weak b] hovered in
+            guard let self, let b else { return }
+            if hovered {
+                self.hoveredButton = b
+                self.hoverLabel.stringValue = tip
+                let width = min(self.bounds.width, self.hoverLabel.intrinsicContentSize.width + 16)
+                self.hoverLabel.frame = CGRect(x: (self.bounds.width - width) / 2, y: 0, width: width, height: 18)
+                self.hoverLabel.isHidden = false
+            } else if self.hoveredButton === b {
+                self.hoveredButton = nil
+                self.hoverLabel.isHidden = true
+            }
+        }
         b.contentTintColor = NSColor(white: 0.92, alpha: 1)
         b.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
         b.wantsLayer = true
@@ -827,5 +1117,19 @@ final class ScreenshotToolbar: NSView {
     @objc private func pinClicked() { overlay?.finish(.pin) }
     @objc private func saveClicked() { overlay?.finish(.save) }
     @objc private func copyClicked() { overlay?.finish(.copy) }
-    @objc private func closeClicked() { ScreenshotController.shared.closeAll() }
+    @objc private func closeClicked() { overlay?.cancel() }
+}
+
+private final class ScreenshotToolButton: NSButton {
+    var onHover: ((Bool) -> Void)?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) { onHover?(true) }
+    override func mouseExited(with event: NSEvent) { onHover?(false) }
 }

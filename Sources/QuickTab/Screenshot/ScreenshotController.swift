@@ -16,11 +16,15 @@ final class ScreenshotController {
     var hasPermission: Bool { CGPreflightScreenCaptureAccess() }
 
     private var overlays: [ScreenshotOverlayWindow] = []
+    private var editors: [ScreenshotOverlayWindow] = []
+    private var preview: ScreenshotPreview?
+    private var previewTimer: Timer?
     private var pins: [PinWindow] = []
     private var capturing = false
     private var previousApp: NSRunningApplication?
 
     func screensChanged() {
+        dismissPreview()
         if #available(macOS 14.0, *) {
             Task { await ScreenGrabber.shared.invalidate() }
         }
@@ -38,6 +42,7 @@ final class ScreenshotController {
         guard #available(macOS 14.0, *) else { return }
         // Не верим CGPreflightScreenCaptureAccess: он бывает «нет», когда снимать можно.
         // Просто пробуем снять, а помощь показываем, только если не вышло.
+        dismissPreview()
         capturing = true
         previousApp = NSWorkspace.shared.frontmostApplication
         let mouse = NSEvent.mouseLocation
@@ -63,7 +68,6 @@ final class ScreenshotController {
            let screen = NSScreen.screens.first(where: { shots[$0.displayID] != nil }), let img = shots[screen.displayID] {
             let save = ScreenshotSettings.after == .save
             finish(img, scale: CGFloat(img.width) / max(1, screen.frame.width), how: save ? .save : .copy, screenRect: screen.frame)
-            if !save { Toast.show(NSLocalizedString("Screenshot copied", comment: "")) }
             return
         }
         for screen in NSScreen.screens {
@@ -174,7 +178,13 @@ final class ScreenshotController {
         }
     }
 
-    func closeAll(restoreFocus: Bool = true) {
+    func close(_ window: NSWindow?, restoreFocus: Bool = true) {
+        if let editor = editors.first(where: { $0 === window }) {
+            editor.restoreFocusOnClose = restoreFocus
+            editor.close()
+            return
+        }
+
         let list = overlays
         overlays = []
         for w in list {
@@ -190,8 +200,9 @@ final class ScreenshotController {
 
     // MARK: - Результат
 
-    func finish(_ img: CGImage, scale: CGFloat, how: Finish, screenRect: CGRect) {
-        closeAll(restoreFocus: how != .pin)
+    func finish(_ img: CGImage, scale: CGFloat, how: Finish, screenRect: CGRect, from window: NSWindow? = nil) {
+        let showThumbnail = !editors.contains { $0 === window }
+        close(window, restoreFocus: how != .pin)
         switch how {
         case .copy:
             copyImage(img, scale: scale)
@@ -207,10 +218,57 @@ final class ScreenshotController {
         case .ocr:
             recognizeText(img)
         }
+        if showThumbnail, how == .copy || how == .save {
+            let center = CGPoint(x: screenRect.midX, y: screenRect.midY)
+            if let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? NSScreen.main {
+                showPreview(img, scale: scale, on: screen)
+            }
+        }
     }
 
-    func copyColor(_ hex: String) {
-        closeAll()
+    func dismissPreview() {
+        previewTimer?.invalidate()
+        previewTimer = nil
+        preview?.orderOut(nil)
+        preview = nil
+    }
+
+    private func showPreview(_ image: CGImage, scale: CGFloat, on screen: NSScreen) {
+        dismissPreview()
+        let panel = ScreenshotPreview(image: image, screen: screen)
+        panel.onEdit = { [weak self] in self?.openEditor(image, scale: scale, on: screen) }
+        panel.onDismiss = { [weak self] in self?.dismissPreview() }
+        preview = panel
+        panel.orderFrontRegardless()
+        previewTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in
+            self?.dismissPreview()
+        }
+    }
+
+    private func openEditor(_ image: CGImage, scale: CGFloat, on screen: NSScreen) {
+        guard overlays.isEmpty, !capturing else { return }
+        dismissPreview()
+        let origin = NSWorkspace.shared.frontmostApplication
+        let window = ScreenshotOverlayWindow(editorImage: image, scale: scale, screen: screen, controller: self)
+        window.onClose = { [weak self] closed in
+            guard let self else { return }
+            self.editors.removeAll { $0 === closed }
+            guard closed.restoreFocusOnClose else { return }
+            DispatchQueue.main.async {
+                guard self.overlays.isEmpty, !self.capturing, NSApp.isActive, NSApp.keyWindow == nil,
+                      let origin, origin.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+                if #available(macOS 14.0, *) { NSApp.yieldActivation(to: origin) }
+                origin.activate(options: [])
+            }
+        }
+        editors.append(window)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(window.overlayView)
+    }
+
+    func copyColor(_ hex: String, from window: NSWindow?) {
+        close(window)
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(hex, forType: .string)
