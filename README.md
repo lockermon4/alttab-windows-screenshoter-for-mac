@@ -48,6 +48,10 @@ From the menu (menu-bar icon) you can:
 - turn on **Window previews** (asks for Screen Recording; restart QuickTab after granting it);
 - turn on **Launch at login**.
 
+In 1.1.0, hover over a window and click the close button or press `⌘W`. When dragging a file, release the switcher modifier over the target card and drop the file into the activated window.
+
+Click a thumbnail below the windows to edit one of the last 20 screenshots. QuickTab keeps them locally in `~/Library/Application Support/QuickTab/History`, including clipboard-only captures. The Screenshots menu lets you clear or disable history and edit an image from a file or the clipboard. In the editor, Scan QR shows the code contents and Frame opens a styled copy with a background, shadow and rounded corners.
+
 ## Screenshots
 
 Press the hotkey (default `⌘⇧2`): the screen freezes, select an area with the mouse, and the image lands on the clipboard. Requires macOS 14+.
@@ -114,7 +118,7 @@ Requires macOS 13+ (window previews and screenshots need macOS 14+).
 4. **Permissions.** **Accessibility** is required (window switching, hotkeys); **Screen Recording** is optional (screenshots, window previews; see the "Two ways to run it" table above). On first launch the **Set up QuickTab** window walks you through them one at a time: Accessibility first, then Screen Recording, then **Restart QuickTab**. You can reopen it from the menu: **Permissions…**.
    If QuickTab isn't in a list in System Settings, click **+** below the list and choose `/Applications/QuickTab.app`. If AltTab or another switcher also uses ⌥Tab, quit it.
 
-**Updating:** download the new `QuickTab.zip` and replace the app in Applications. Permissions are kept, because all release builds are signed with the same certificate. If macOS still asks for permissions again, see [Asks for Screen Recording although it's on](#asks-for-screen-recording-although-its-on).
+**Updating from 1.0.0.** Quit QuickTab, download the latest `QuickTab.zip` and replace the app in Applications. From 1.1.0, Sparkle checks for signed updates and offers to install them. Check manually or change automatic checks in the menu.
 
 ### Option 2: build from source
 You need Xcode or the Command Line Tools (`xcode-select --install`).
@@ -184,6 +188,8 @@ Requires macOS 13+ (window previews and screenshots need macOS 14+).
 ## Releasing (for the author)
 
 GitHub Actions builds the release from a tag and signs it with the permanent "QuickTab Dev" certificate from the repository secrets (one-time setup: `./scripts/setup-ci-signing.sh`, see above). That way users keep their permissions after updating.
+
+Set the Actions secret `QUICKTAB_SPARKLE_KEY` to the Sparkle signing key matching `SUPublicEDKey` in Info.plist.
 
 1. Bump `CFBundleShortVersionString` / `CFBundleVersion` in `Resources/Info.plist` and update `.github/release-notes.md`.
 2. `git tag v<version> && git push origin v<version>` — CI builds `QuickTab.zip` and publishes the release.

@@ -203,6 +203,9 @@ final class ScreenshotController {
     func finish(_ img: CGImage, scale: CGFloat, how: Finish, screenRect: CGRect, from window: NSWindow? = nil) {
         let showThumbnail = !editors.contains { $0 === window }
         close(window, restoreFocus: how != .pin)
+        if how == .copy || how == .save || how == .pin {
+            ShotHistory.shared.add(img, scale: scale)
+        }
         switch how {
         case .copy:
             copyImage(img, scale: scale)
@@ -243,6 +246,24 @@ final class ScreenshotController {
         previewTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in
             self?.dismissPreview()
         }
+    }
+
+    func openFile(_ url: URL) {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 16384
+              ] as CFDictionary) else {
+            Toast.show(NSLocalizedString("Couldn't open image", comment: ""))
+            return
+        }
+        edit(image)
+    }
+
+    func edit(_ image: CGImage) {
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
+        openEditor(image, scale: 1, on: screen)
     }
 
     private func openEditor(_ image: CGImage, scale: CGFloat, on screen: NSScreen) {
@@ -298,9 +319,12 @@ final class ScreenshotController {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let f = DateFormatter()
             f.dateFormat = NSLocalizedString("yyyy-MM-dd 'at' HH.mm.ss", comment: "")
-            let url = dir.appendingPathComponent(String(format: NSLocalizedString("Screenshot %@.png", comment: ""), f.string(from: Date())))
+            var url = dir.appendingPathComponent(String(format: NSLocalizedString("Screenshot %@.png", comment: ""), f.string(from: Date())))
             guard let data = Self.pngData(img, scale: scale) else { return nil }
-            try data.write(to: url)
+            if FileManager.default.fileExists(atPath: url.path) {
+                url = url.deletingPathExtension().appendingPathExtension(UUID().uuidString).appendingPathExtension("png")
+            }
+            try data.write(to: url, options: .withoutOverwriting)
             return url
         } catch {
             NSLog("QuickTab: save error: \(error)")

@@ -1,14 +1,16 @@
-**QuickTab** — a free, open-source window switcher (⌥Tab / ⌘Tab) and frozen-screen screenshot tool for macOS in one menu-bar app.
-Бесплатный переключатель окон и скриншотер со стоп-кадром для macOS в одном приложении.
+## QuickTab 1.1.0
 
-## Features / Возможности
-- Window switcher on ⌥Tab, or instead of the system ⌘Tab. Optional window previews.
-- The switcher and the screenshotter can each be turned on or off from the menu.
-- Screenshots with a frozen screen: `⌘⇧2` area, `⌘⇧1` full screen (both hotkeys configurable).
-- Drawing panel: arrows, rectangles, text, marker, pixelate. OCR (`O`), pin on top (`P`), color picker (`C`).
-- English and Russian UI.
+**Переход с 1.0.0** — выйди из QuickTab, скачай `QuickTab.zip`, распакуй и замени QuickTab в «Программах». С версии 1.1.0 приложение само проверяет подписанные обновления и предлагает установку.
 
-Not yet: screen recording, scrolling capture.
+- Наведение выбирает окно, крестик и `⌘W` закрывают его.
+- В переключателе появилась история последних 20 снимков. Включая снимки из буфера, они сохраняются локально. Очистить или отключить историю можно в меню «Скриншоты».
+- Клик по миниатюре открывает редактор с масштабированием, размытием, двумя ластиками, сканированием QR и оформлением. Можно открыть файл или изображение из буфера.
+
+**Upgrading from 1.0.0** — quit QuickTab, download and unzip `QuickTab.zip`, then replace the app in Applications. Starting with 1.1.0, QuickTab checks for signed updates and prompts before installing.
+
+- Hover to select a window. Click × or press `⌘W` to close it.
+- Reopen the last 20 screenshots in the switcher. History includes clipboard-only shots and is stored locally. Clear or disable it in the Screenshots menu.
+- Edit captures, files or clipboard images with zoom, blur, erasers, QR recognition and frames.
 
 ## Install / Установка
 1. Download `QuickTab.zip` below, unzip, move `QuickTab.app` to /Applications.

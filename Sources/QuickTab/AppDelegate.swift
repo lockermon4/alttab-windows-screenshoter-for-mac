@@ -1,7 +1,11 @@
 import AppKit
 import ServiceManagement
+import UniformTypeIdentifiers
+import Sparkle
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private lazy var updates = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: self)
+    private var availableVersion: String?
     private let tap = HotkeyTap()
     private let controller = SwitcherController()
     private var statusItem: NSStatusItem!
@@ -43,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ScreenshotSettings.registerDefaults()
         UserDefaults.standard.register(defaults: [switcherKey: true])
         setupStatusItem()
+        if Bundle.main.bundleURL.pathExtension == "app" { updates.startUpdater() }
         applyModifier()
         tap.onScreenshot = { ScreenshotController.shared.capture() }
         tap.onFullScreenshot = { ScreenshotController.shared.captureFullScreen() }
@@ -151,6 +156,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         addScreenshotItems(previewHintShown: previewHintShown)
 
         menu.addItem(.separator())
+        let checkTitle = availableVersion.map { String(format: NSLocalizedString("Install QuickTab %@…", comment: ""), $0) }
+            ?? NSLocalizedString("Check for updates…", comment: "")
+        item(checkTitle, #selector(checkUpdates), in: menu)
+        item(NSLocalizedString("Automatically check for updates", comment: ""), #selector(toggleUpdates), in: menu).state =
+            updates.updater.automaticallyChecksForUpdates ? .on : .off
         let login = item(NSLocalizedString("Launch at login", comment: ""), #selector(toggleLogin), in: menu)
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         item(NSLocalizedString("Permissions…", comment: ""), #selector(showPermissions), in: menu)
@@ -222,6 +232,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item(NSLocalizedString("Enabled", comment: ""), #selector(toggleScreenshots), in: menu).state = ScreenshotSettings.enabled ? .on : .off
         guard ScreenshotSettings.enabled else { return }
 
+        item(NSLocalizedString("Edit image…", comment: ""), #selector(editFile), in: menu)
+        item(NSLocalizedString("Edit clipboard image", comment: ""), #selector(editClipboard), in: menu)
+        item(NSLocalizedString("Keep 20 recent screenshots in switcher", comment: ""), #selector(toggleHistory), in: menu).state =
+            ShotHistory.shared.enabled ? .on : .off
+        item(NSLocalizedString("Clear screenshot history…", comment: ""), #selector(clearHistory), in: menu)
         showHotkey(item(NSLocalizedString("Capture area", comment: ""), #selector(takeScreenshot), in: menu),
                    keyName: ScreenshotSettings.keyName, mods: ScreenshotSettings.mods, description: ScreenshotSettings.hotkeyDescription)
         showHotkey(item(NSLocalizedString("Capture full screen", comment: ""), #selector(takeFullScreenshot), in: menu),
@@ -392,4 +407,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func showPermissions() { PermissionsWindow.shared.show() }
+}
+
+extension AppDelegate: SPUStandardUserDriverDelegate {
+    var supportsGentleScheduledUpdateReminders: Bool { true }
+
+    func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem,
+                                                  state: SPUUserUpdateState) {
+        availableVersion = update.displayVersionString
+        statusItem.button?.title = "•"
+        statusItem.length = NSStatusItem.variableLength
+    }
+
+    func standardUserDriverWillFinishUpdateSession() {
+        availableVersion = nil
+        statusItem.button?.title = ""
+        statusItem.length = NSStatusItem.squareLength
+    }
+
+    @objc private func checkUpdates() { updates.checkForUpdates(nil) }
+
+    @objc private func toggleUpdates() { updates.updater.automaticallyChecksForUpdates.toggle() }
+
+    @objc private func editFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, let url = panel.url { ScreenshotController.shared.openFile(url) }
+    }
+
+    @objc private func editClipboard() {
+        guard let image = NSImage(pasteboard: .general),
+              let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            Toast.show(NSLocalizedString("No image on clipboard", comment: ""))
+            return
+        }
+        ScreenshotController.shared.edit(cg)
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard ScreenshotController.shared.isSupported else { return }
+        for url in urls where url.isFileURL { ScreenshotController.shared.openFile(url) }
+    }
+
+    @objc private func toggleHistory() {
+        if ShotHistory.shared.enabled && !confirmClear() { return }
+        ShotHistory.shared.enabled.toggle()
+    }
+
+    @objc private func clearHistory() {
+        if confirmClear() { ShotHistory.shared.clear() }
+    }
+
+    private func confirmClear() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = NSLocalizedString("Delete all screenshots from history?", comment: "")
+        alert.addButton(withTitle: NSLocalizedString("Clear history", comment: ""))
+        alert.addButton(withTitle: NSLocalizedString("Cancel", comment: ""))
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
+    }
 }

@@ -66,6 +66,15 @@ final class ScreenshotOverlayWindow: NSWindow, NSWindowDelegate {
 
         toolbar.setFrameOrigin(CGPoint(x: max(0, (size.width - toolbar.frame.width) / 2), y: 4))
         root.addSubview(toolbar)
+        let qr = NSButton(title: NSLocalizedString("Scan QR", comment: ""), target: self, action: #selector(scanQR))
+        let frameMenu = NSPopUpButton(frame: .zero, pullsDown: true)
+        frameMenu.addItems(withTitles: ["Frame…", "Violet gradient", "Graphite", "Pearl"].map { NSLocalizedString($0, comment: "") })
+        frameMenu.target = self
+        frameMenu.action = #selector(addFrame(_:))
+        let tools = NSStackView(views: [qr, frameMenu])
+        tools.setFrameSize(tools.fittingSize)
+        tools.setFrameOrigin(CGPoint(x: 12, y: size.height - (zoomBarHeight + tools.frame.height) / 2))
+        root.addSubview(tools)
         let zoomBar = makeZoomBar()
         zoomBar.setFrameOrigin(CGPoint(x: size.width - zoomBar.frame.width - 12,
                                        y: size.height - (zoomBarHeight + zoomBar.frame.height) / 2))
@@ -99,6 +108,16 @@ final class ScreenshotOverlayWindow: NSWindow, NSWindowDelegate {
         overlayView.autoresizingMask = [.width, .height]
         container.addSubview(overlayView)
         return container
+    }
+
+    @objc private func scanQR() {
+        if let image = overlayView.editedImage() { ImageTools.scanQR(image, in: self) }
+    }
+
+    @objc private func addFrame(_ menu: NSPopUpButton) {
+        guard menu.indexOfSelectedItem > 0, let image = overlayView.editedImage(),
+              let result = ImageTools.framed(image, style: menu.indexOfSelectedItem - 1) else { return }
+        ScreenshotController.shared.edit(result)
     }
 
     private func makeZoomBar() -> NSStackView {
@@ -919,6 +938,11 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
         var screenRect = convert(onScreen.isEmpty ? visibleRect : onScreen, to: nil)
         if let w = window { screenRect = w.convertToScreen(screenRect) }
         controller.finish(img, scale: outputScale, how: how, screenRect: screenRect, from: window)
+    }
+
+    func editedImage() -> CGImage? {
+        commitText()
+        return render(withShapes: true)
     }
 
     private func render(withShapes: Bool) -> CGImage? {

@@ -1,6 +1,8 @@
 import AppKit
 
 final class SwitcherPanel: NSPanel {
+    let history = HistoryStrip()
+    var onClose: ((Int) -> Void)?
     private let effect = NSVisualEffectView()
     private var items: [ItemView] = []
     private var iconCache: [pid_t: NSImage] = [:]
@@ -34,6 +36,7 @@ final class SwitcherPanel: NSPanel {
         effect.layer?.cornerRadius = 18
         effect.layer?.masksToBounds = true
         contentView = effect
+        effect.addSubview(history)
     }
 
     override var canBecomeKey: Bool { false }
@@ -44,18 +47,29 @@ final class SwitcherPanel: NSPanel {
             ?? NSScreen.main ?? NSScreen.screens.first else { return } // нет экранов — не показываем
         let area = screen.visibleFrame
         let m = previews ? Metrics.previews : Metrics.icons
+        let showHistory = ScreenshotSettings.enabled && ShotHistory.shared.enabled && ScreenshotController.shared.isSupported
+        let extra: CGFloat = showHistory ? 76 : 0
         let maxCols = max(1, Int((area.width * 0.92 - 2 * m.padding + m.spacing) / (m.item.width + m.spacing)))
-        let maxRows = max(1, Int((area.height * 0.9 - 2 * m.padding + m.spacing) / (m.item.height + m.spacing)))
+        let maxRows = max(1, Int((area.height * 0.9 - extra - 2 * m.padding + m.spacing) / (m.item.height + m.spacing)))
         let count = min(windows.count, maxCols * maxRows)
         let cols = min(count, maxCols)
         let rows = Int(ceil(Double(count) / Double(cols)))
 
-        let size = NSSize(
+        var size = NSSize(
             width: 2 * m.padding + CGFloat(cols) * m.item.width + CGFloat(cols - 1) * m.spacing,
             height: 2 * m.padding + CGFloat(rows) * m.item.height + CGFloat(rows - 1) * m.spacing)
 
+        let gridWidth = size.width
+        if showHistory {
+            size.width = max(size.width, min(520, area.width * 0.92))
+            size.height += extra
+            history.frame = CGRect(x: m.padding, y: m.padding, width: size.width - 2 * m.padding, height: 66)
+            history.load()
+        }
+        history.isHidden = !showHistory
         while items.count < count {
             let v = ItemView()
+            v.onClose = { [weak self] i in self?.onClose?(i) }
             v.onClick = { [weak self] i in self?.onClick?(i) }
             items.append(v)
             effect.addSubview(v)
@@ -65,7 +79,7 @@ final class SwitcherPanel: NSPanel {
             let w = windows[i]
             let col = i % cols, row = i / cols
             v.frame = NSRect(
-                x: m.padding + CGFloat(col) * (m.item.width + m.spacing),
+                x: (size.width - gridWidth) / 2 + m.padding + CGFloat(col) * (m.item.width + m.spacing),
                 y: size.height - m.padding - CGFloat(row + 1) * m.item.height - CGFloat(row) * m.spacing,
                 width: m.item.width, height: m.item.height)
             v.configure(index: i, windowID: w.id, icon: icon(for: w.pid), title: w.displayTitle,
@@ -79,6 +93,11 @@ final class SwitcherPanel: NSPanel {
         setFrame(NSRect(x: area.midX - size.width / 2, y: area.midY - size.height / 2,
                         width: size.width, height: size.height), display: true)
         orderFrontRegardless()
+    }
+
+    func itemIndex(at screenPoint: NSPoint) -> Int? {
+        let point = effect.convert(convertPoint(fromScreen: screenPoint), from: nil)
+        return items.firstIndex { !$0.isHidden && $0.frame.contains(point) }
     }
 
     func select(_ index: Int) {
@@ -99,6 +118,8 @@ final class SwitcherPanel: NSPanel {
 }
 
 private final class ItemView: NSView {
+    var onClose: ((Int) -> Void)?
+    private let closeButton = NSButton()
     private let previewView = NSImageView()
     private let iconView = NSImageView()
     private let label = NSTextField(labelWithString: "")
@@ -109,6 +130,9 @@ private final class ItemView: NSView {
 
     var isSelected = false {
         didSet {
+            closeButton.isHidden = !isSelected
+            layer?.borderWidth = isSelected ? 2 : 0
+            layer?.borderColor = NSColor.controlAccentColor.cgColor
             layer?.backgroundColor = isSelected
                 ? NSColor.controlAccentColor.withAlphaComponent(0.45).cgColor
                 : NSColor.clear.cgColor
@@ -131,6 +155,13 @@ private final class ItemView: NSView {
         addSubview(previewView)
         addSubview(iconView)
         addSubview(label)
+        closeButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: NSLocalizedString("Close window", comment: ""))
+        closeButton.toolTip = NSLocalizedString("Close window", comment: "")
+        closeButton.isBordered = false
+        closeButton.target = self
+        closeButton.action = #selector(closeSelected)
+        closeButton.symbolConfiguration = .init(pointSize: 17, weight: .semibold)
+        addSubview(closeButton)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -161,6 +192,7 @@ private final class ItemView: NSView {
 
     override func layout() {
         super.layout()
+        closeButton.frame = NSRect(x: 2, y: bounds.height - 26, width: 24, height: 24)
         if previewMode {
             let pad: CGFloat = 10
             let footer: CGFloat = 30
@@ -182,6 +214,8 @@ private final class ItemView: NSView {
             label.frame = NSRect(x: 6, y: 4, width: bounds.width - 12, height: iconView.frame.minY - 6)
         }
     }
+
+    @objc private func closeSelected() { onClose?(index) }
 
     override func mouseDown(with event: NSEvent) { onClick?(index) }
 }

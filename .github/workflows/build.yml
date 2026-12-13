@@ -62,6 +62,24 @@ jobs:
         with:
           name: QuickTab
           path: build/QuickTab.zip
+      - name: Sign release archive and update feed
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          SPARKLE_KEY: ${{ secrets.QUICKTAB_SPARKLE_KEY }}
+        run: |
+          set -euo pipefail
+          test "$HAS_SIGNING" = true
+          test -n "$SPARKLE_KEY"
+          version=$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)
+          test "$GITHUB_REF_NAME" = "v$version"
+          codesign --verify --deep --strict --all-architectures build/QuickTab.app
+          lipo build/QuickTab.app/Contents/MacOS/QuickTab -verify_arch arm64 x86_64
+          mkdir -p build/feed
+          cp build/QuickTab.zip build/feed/
+          printf '%s' "$SPARKLE_KEY" | .build/artifacts/quicktab/Sparkle/bin/generate_appcast --ed-key-file - \
+            --download-url-prefix "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/" build/feed
+          grep -q 'sparkle:edSignature=' build/feed/appcast.xml
+          grep -q 'sparkle-signatures:' build/feed/appcast.xml
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
@@ -69,4 +87,7 @@ jobs:
           name: QuickTab ${{ github.ref_name }}
           body_path: .github/release-notes.md
           make_latest: true
-          files: build/QuickTab.zip
+          fail_on_unmatched_files: true
+          files: |
+            build/QuickTab.zip
+            build/feed/appcast.xml

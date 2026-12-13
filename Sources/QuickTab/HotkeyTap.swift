@@ -5,7 +5,7 @@ import AppKit
 final class HotkeyTap {
     enum Action {
         case begin(reverse: Bool)
-        case next, previous, commit, cancel
+        case next, previous, commit, cancel, close
     }
 
     var onAction: ((Action) -> Void)?
@@ -137,6 +137,9 @@ final class HotkeyTap {
             }
             guard active else { return pass }
             switch key {
+            case 13 where flags.contains(.maskCommand):
+                if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 { send(.close) }
+                return nil
             case Key.escape: active = false; send(.cancel); return nil
             case Key.ret: active = false; send(.commit); return nil
             case Key.left, Key.up: send(.previous); return nil

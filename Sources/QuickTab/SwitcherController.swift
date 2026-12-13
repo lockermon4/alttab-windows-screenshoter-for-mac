@@ -6,6 +6,8 @@ final class SwitcherController {
     private var session: [WindowInfo]?
     private var index = 0
     private var showWork: DispatchWorkItem?
+    private var hoverTimer: Timer?
+    private var lastPointer: NSPoint?
 
     /// Задержка перед показом панели: быстрое ⌥Tab просто переключает
     /// на предыдущее окно, не рисуя ничего.
@@ -13,6 +15,11 @@ final class SwitcherController {
     var modifier: CGEventFlags = .maskAlternate
 
     init() {
+        panel.history.onOpen = { [weak self] url in
+            self?.end()
+            ScreenshotController.shared.openFile(url)
+        }
+        panel.onClose = { [weak self] i in self?.closeWindow(at: i) }
         panel.onClick = { [weak self] i in
             self?.index = i
             self?.commit()
@@ -41,7 +48,12 @@ final class SwitcherController {
         case .begin(let reverse): begin(reverse: reverse)
         case .next: session == nil ? begin(reverse: false) : step(1)
         case .previous: session == nil ? begin(reverse: true) : step(-1)
-        case .commit: commit()
+        case .commit:
+            updateHover()
+            commit()
+        case .close:
+            updateHover()
+            closeWindow(at: index)
         case .cancel: end()
         }
     }
@@ -72,12 +84,45 @@ final class SwitcherController {
             return
         }
         panel.present(s, selected: index, previews: Previews.shared.enabled && Previews.shared.hasPermission)
+        // Finder owns mouse events during a drag. Sample only while the panel is open.
+        lastPointer = NSEvent.pressedMouseButtons & 1 == 0 ? NSEvent.mouseLocation : nil
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+            self?.updateHover()
+        }
+        hoverTimer?.invalidate()
+        hoverTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        updateHover()
+    }
+
+    private func updateHover() {
+        guard hoverTimer != nil, panel.isVisible else { return }
+        let point = NSEvent.mouseLocation
+        guard point != lastPointer else { return }
+        lastPointer = point
+        guard let hovered = panel.itemIndex(at: point), hovered != index else { return }
+        index = hovered
+        panel.select(index)
     }
 
     private func step(_ d: Int) {
         guard let s = session, !s.isEmpty else { return }
+        lastPointer = NSEvent.mouseLocation
         index = (index + d + s.count) % s.count
         if panel.isVisible { panel.select(index) }
+    }
+
+    private func closeWindow(at position: Int) {
+        guard panel.isVisible, let session, session.indices.contains(position) else { return }
+        let target = session[position]
+        end()
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let button = AX.element(target.element, kAXCloseButtonAttribute),
+                  AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else {
+                DispatchQueue.main.async { Toast.show(NSLocalizedString("Can't close this window", comment: "")) }
+                return
+            }
+        }
     }
 
     private func commit() {
@@ -93,6 +138,8 @@ final class SwitcherController {
     }
 
     private func end() {
+        hoverTimer?.invalidate()
+        hoverTimer = nil
         session = nil
         showWork?.cancel()
         showWork = nil
