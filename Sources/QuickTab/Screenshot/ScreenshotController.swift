@@ -1,5 +1,5 @@
 import AppKit
-import Vision
+import ImageIO
 
 /// Скриншоты со стоп-кадром: по горячей клавише снимаем все мониторы,
 /// показываем снимок поверх всего и даём выделить область.
@@ -18,7 +18,7 @@ final class ScreenshotController {
     private var overlays: [ScreenshotOverlayWindow] = []
     private var editors: [ScreenshotOverlayWindow] = []
     private var preview: ScreenshotPreview?
-    private var previewTimer: Timer?
+    private var previewDisplay: CGDirectDisplayID?
     private var pins: [PinWindow] = []
     private var capturing = false
     private var previousApp: NSRunningApplication?
@@ -42,7 +42,7 @@ final class ScreenshotController {
         guard #available(macOS 14.0, *) else { return }
         // Не верим CGPreflightScreenCaptureAccess: он бывает «нет», когда снимать можно.
         // Просто пробуем снять, а помощь показываем, только если не вышло.
-        dismissPreview()
+        preview?.pause()
         capturing = true
         previousApp = NSWorkspace.shared.frontmostApplication
         let mouse = NSEvent.mouseLocation
@@ -61,6 +61,7 @@ final class ScreenshotController {
         capturing = false
         guard !shots.isEmpty else {
             previousApp = nil
+            preview?.resume()
             showPermissionHelp()
             return
         }
@@ -196,6 +197,7 @@ final class ScreenshotController {
             app.activate(options: [])
         }
         previousApp = nil
+        if preview?.isVisible == false { preview?.resume() }
     }
 
     // MARK: - Результат
@@ -230,22 +232,21 @@ final class ScreenshotController {
     }
 
     func dismissPreview() {
-        previewTimer?.invalidate()
-        previewTimer = nil
-        preview?.orderOut(nil)
+        preview?.pause()
         preview = nil
+        previewDisplay = nil
     }
 
     private func showPreview(_ image: CGImage, scale: CGFloat, on screen: NSScreen) {
-        dismissPreview()
-        let panel = ScreenshotPreview(image: image, screen: screen)
-        panel.onEdit = { [weak self] in self?.openEditor(image, scale: scale, on: screen) }
-        panel.onDismiss = { [weak self] in self?.dismissPreview() }
-        preview = panel
-        panel.orderFrontRegardless()
-        previewTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in
-            self?.dismissPreview()
+        if previewDisplay != screen.displayID {
+            dismissPreview()
+            let panel = ScreenshotPreview(screen: screen)
+            panel.onEdit = { [weak self] shot in self?.openEditor(shot.image, scale: shot.scale, on: screen) }
+            panel.onDismiss = { [weak self] in self?.dismissPreview() }
+            preview = panel
+            previewDisplay = screen.displayID
         }
+        preview?.push(.init(image: image, scale: scale))
     }
 
     func openFile(_ url: URL) {
@@ -268,7 +269,6 @@ final class ScreenshotController {
 
     private func openEditor(_ image: CGImage, scale: CGFloat, on screen: NSScreen) {
         guard overlays.isEmpty, !capturing else { return }
-        dismissPreview()
         let origin = NSWorkspace.shared.frontmostApplication
         let window = ScreenshotOverlayWindow(editorImage: image, scale: scale, screen: screen, controller: self)
         window.onClose = { [weak self] closed in
@@ -335,30 +335,15 @@ final class ScreenshotController {
     // MARK: - Распознавание текста
 
     func recognizeText(_ img: CGImage) {
-        let request = VNRecognizeTextRequest { req, _ in
-            let lines = (req.results as? [VNRecognizedTextObservation] ?? [])
-                .compactMap { $0.topCandidates(1).first?.string }
-            DispatchQueue.main.async {
-                let text = lines.joined(separator: "\n")
-                if text.isEmpty {
-                    Toast.show(NSLocalizedString("No text found", comment: ""))
-                } else {
-                    let pb = NSPasteboard.general
-                    pb.clearContents()
-                    pb.setString(text, forType: .string)
-                    Toast.show(String(format: NSLocalizedString("Text copied (%ld lines)", comment: ""), lines.count))
-                }
+        ShotText.read(img) { lines in
+            guard !lines.isEmpty else {
+                Toast.show(NSLocalizedString("No text found", comment: ""))
+                return
             }
-        }
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
-        request.recognitionLanguages = ["ru-RU", "en-US"]
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                try VNImageRequestHandler(cgImage: img).perform([request])
-            } catch {
-                DispatchQueue.main.async { Toast.show(NSLocalizedString("Couldn't recognize text", comment: "")) }
-            }
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(lines.map(\.text).joined(separator: "\n"), forType: .string)
+            Toast.show(String(format: NSLocalizedString("Text copied (%ld lines)", comment: ""), lines.count))
         }
     }
 

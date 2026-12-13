@@ -120,3 +120,14 @@
 "No image on clipboard" = "В буфере нет изображения";
 "Delete all screenshots from history?" = "Удалить все снимки из истории?";
 "Clear history" = "Очистить историю";
+"Translate" = "Перевести";
+"Redact" = "Автоцензура";
+"Hide lines with emails, phone numbers, cards and passwords" = "Скрыть строки с почтой, телефонами, номерами карт и паролями";
+"No sensitive lines detected. Check the image." = "Ничего не найдено. Проверьте снимок.";
+"Check the masked lines before copying. Undo with ⌘Z." = "Проверьте скрытые строки перед копированием. Отмена — ⌘Z.";
+"Search screenshots" = "Поиск по скриншотам";
+"Search text in recent screenshots" = "Поиск по тексту последних снимков";
+"Reading text… %ld/%ld" = "Распознавание текста… %ld из %ld";
+"No matching screenshots" = "Снимки не найдены";
+"Double-click to edit · Return opens the first match" = "Двойной клик — открыть снимок · Enter — открыть первый результат";
+"An update is ready to install." = "Можно установить новую версию.";

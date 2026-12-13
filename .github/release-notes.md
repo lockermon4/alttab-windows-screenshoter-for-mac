@@ -1,16 +1,12 @@
-## QuickTab 1.1.0
+## QuickTab 1.2.0
 
-**Переход с 1.0.0** — выйди из QuickTab, скачай `QuickTab.zip`, распакуй и замени QuickTab в «Программах». С версии 1.1.0 приложение само проверяет подписанные обновления и предлагает установку.
+В 1.2.0 наведи курсор на стопку миниатюр, чтобы выбрать один из пяти последних снимков. Лупа в переключателе ищет по тексту последних 20 снимков. В редакторе доступны системный перевод (macOS 14.4+) и автоцензура. Перед отправкой проверь результат вручную. Исходник может остаться в истории, буфере обмена или на диске.
 
-- Наведение выбирает окно, крестик и `⌘W` закрывают его.
-- В переключателе появилась история последних 20 снимков. Включая снимки из буфера, они сохраняются локально. Очистить или отключить историю можно в меню «Скриншоты».
-- Клик по миниатюре открывает редактор с масштабированием, размытием, двумя ластиками, сканированием QR и оформлением. Можно открыть файл или изображение из буфера.
+В 1.1.0 выбери «Проверить обновления…» и подтверди установку. Для 1.0.0 один раз замени приложение вручную. В 1.2.0 следующие обновления подсвечиваются звёздочкой и карточкой в меню.
 
-**Upgrading from 1.0.0** — quit QuickTab, download and unzip `QuickTab.zip`, then replace the app in Applications. Starting with 1.1.0, QuickTab checks for signed updates and prompts before installing.
+In 1.2.0, hover over the preview stack to choose from up to five captures. The switcher magnifier searches text in the last 20 shots. The editor adds system translation (macOS 14.4+) and automatic redaction. Review the result before sharing. The original may remain in history, on the clipboard or on disk.
 
-- Hover to select a window. Click × or press `⌘W` to close it.
-- Reopen the last 20 screenshots in the switcher. History includes clipboard-only shots and is stored locally. Clear or disable it in the Screenshots menu.
-- Edit captures, files or clipboard images with zoom, blur, erasers, QR recognition and frames.
+On 1.1.0, choose Check for Updates and confirm installation. On 1.0.0, replace the app manually once. Starting with 1.2.0, look for a star and a menu card when a new release is available.
 
 ## Install / Установка
 1. Download `QuickTab.zip` below, unzip, move `QuickTab.app` to /Applications.

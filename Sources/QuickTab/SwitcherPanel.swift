@@ -2,6 +2,7 @@ import AppKit
 
 final class SwitcherPanel: NSPanel {
     let history = HistoryStrip()
+    let search = NSButton(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: NSLocalizedString("Search screenshots", comment: ""))!, target: nil, action: nil)
     var onClose: ((Int) -> Void)?
     private let effect = NSVisualEffectView()
     private var items: [ItemView] = []
@@ -37,6 +38,8 @@ final class SwitcherPanel: NSPanel {
         effect.layer?.masksToBounds = true
         contentView = effect
         effect.addSubview(history)
+        search.toolTip = NSLocalizedString("Search screenshots", comment: "")
+        effect.addSubview(search)
     }
 
     override var canBecomeKey: Bool { false }
@@ -63,10 +66,12 @@ final class SwitcherPanel: NSPanel {
         if showHistory {
             size.width = max(size.width, min(520, area.width * 0.92))
             size.height += extra
-            history.frame = CGRect(x: m.padding, y: m.padding, width: size.width - 2 * m.padding, height: 66)
+            history.frame = CGRect(x: m.padding, y: m.padding, width: size.width - 2 * m.padding - 46, height: 66)
+            search.frame = CGRect(x: history.frame.maxX + 6, y: m.padding + 17, width: 40, height: 32)
             history.load()
         }
         history.isHidden = !showHistory
+        search.isHidden = !showHistory
         while items.count < count {
             let v = ItemView()
             v.onClose = { [weak self] i in self?.onClose?(i) }

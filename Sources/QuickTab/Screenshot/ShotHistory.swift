@@ -35,6 +35,7 @@ final class ShotHistory {
     }
 
     func clear() {
+        HistorySearch.shared.clear()
         queue.async {
             do {
                 for file in self.files() { try FileManager.default.removeItem(at: file) }

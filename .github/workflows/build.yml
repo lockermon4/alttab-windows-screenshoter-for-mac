@@ -91,9 +91,10 @@ jobs:
           lipo build/QuickTab.app/Contents/MacOS/QuickTab -verify_arch arm64 x86_64
           mkdir -p build/feed
           cp build/QuickTab.zip build/feed/
+          cp .github/update-summary.txt build/feed/QuickTab.txt
           generator=$(find .build/artifacts -path '*/Sparkle/bin/generate_appcast' -type f -print -quit)
           test -x "$generator"
-          printf '%s' "$SPARKLE_KEY" | "$generator" --ed-key-file - \
+          printf '%s' "$SPARKLE_KEY" | "$generator" --embed-release-notes --ed-key-file - \
             --download-url-prefix "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/" build/feed
           grep -q 'sparkle:edSignature=' build/feed/appcast.xml
           grep -q 'sparkle-signatures:' build/feed/appcast.xml

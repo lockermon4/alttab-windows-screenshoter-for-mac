@@ -6,6 +6,7 @@ import Sparkle
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var updates = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: self)
     private var availableVersion: String?
+    private var updateNotes: String?
     private let tap = HotkeyTap()
     private let controller = SwitcherController()
     private var statusItem: NSStatusItem!
@@ -146,6 +147,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func rebuildMenu() {
         menu.removeAllItems()
+        if let version = availableVersion {
+            let card = NSMenuItem()
+            card.view = updateCard(version: version)
+            menu.addItem(card)
+            item(String(format: NSLocalizedString("Install QuickTab %@…", comment: ""), version),
+                 #selector(checkUpdates), in: menu).image = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: nil)
+            menu.addItem(.separator())
+        }
         let status = NSMenuItem(title: started ? NSLocalizedString("QuickTab is running", comment: "") : NSLocalizedString("Accessibility access required…", comment: ""),
                                 action: started ? nil : #selector(showPermissions), keyEquivalent: "")
         status.target = self
@@ -156,9 +165,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         addScreenshotItems(previewHintShown: previewHintShown)
 
         menu.addItem(.separator())
-        let checkTitle = availableVersion.map { String(format: NSLocalizedString("Install QuickTab %@…", comment: ""), $0) }
-            ?? NSLocalizedString("Check for updates…", comment: "")
-        item(checkTitle, #selector(checkUpdates), in: menu)
+        if availableVersion == nil {
+            item(NSLocalizedString("Check for updates…", comment: ""), #selector(checkUpdates), in: menu)
+        }
         item(NSLocalizedString("Automatically check for updates", comment: ""), #selector(toggleUpdates), in: menu).state =
             updates.updater.automaticallyChecksForUpdates ? .on : .off
         let login = item(NSLocalizedString("Launch at login", comment: ""), #selector(toggleLogin), in: menu)
@@ -236,6 +245,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item(NSLocalizedString("Edit clipboard image", comment: ""), #selector(editClipboard), in: menu)
         item(NSLocalizedString("Keep 20 recent screenshots in switcher", comment: ""), #selector(toggleHistory), in: menu).state =
             ShotHistory.shared.enabled ? .on : .off
+        if ShotHistory.shared.enabled {
+            item(NSLocalizedString("Search screenshots", comment: ""), #selector(searchShots), in: menu)
+        }
         item(NSLocalizedString("Clear screenshot history…", comment: ""), #selector(clearHistory), in: menu)
         showHotkey(item(NSLocalizedString("Capture area", comment: ""), #selector(takeScreenshot), in: menu),
                    keyName: ScreenshotSettings.keyName, mods: ScreenshotSettings.mods, description: ScreenshotSettings.hotkeyDescription)
@@ -415,14 +427,48 @@ extension AppDelegate: SPUStandardUserDriverDelegate {
     func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem,
                                                   state: SPUUserUpdateState) {
         availableVersion = update.displayVersionString
-        statusItem.button?.title = "•"
+        updateNotes = update.itemDescription
+        statusItem.button?.imagePosition = .imageLeading
+        statusItem.button?.title = " ✦"
+        statusItem.button?.toolTip = String(format: NSLocalizedString("Install QuickTab %@…", comment: ""), update.displayVersionString)
         statusItem.length = NSStatusItem.variableLength
     }
 
     func standardUserDriverWillFinishUpdateSession() {
         availableVersion = nil
+        updateNotes = nil
+        statusItem.button?.imagePosition = .imageOnly
+        statusItem.button?.toolTip = nil
         statusItem.button?.title = ""
         statusItem.length = NSStatusItem.squareLength
+    }
+
+    private func updateCard(version: String) -> NSView {
+        let view = NSView(frame: CGRect(x: 0, y: 0, width: 330, height: 108))
+        let gradient = CAGradientLayer()
+        gradient.frame = view.bounds.insetBy(dx: 6, dy: 4)
+        gradient.cornerRadius = 13
+        gradient.colors = [NSColor(srgbRed: 0.13, green: 0.09, blue: 0.33, alpha: 1).cgColor,
+                           NSColor(srgbRed: 0.36, green: 0.21, blue: 0.78, alpha: 1).cgColor]
+        gradient.startPoint = CGPoint(x: 0, y: 0.5)
+        gradient.endPoint = CGPoint(x: 1, y: 1)
+        view.wantsLayer = true
+        view.layer?.addSublayer(gradient)
+        let title = NSTextField(labelWithString: "✦  QuickTab " + version)
+        title.font = .systemFont(ofSize: 18, weight: .bold)
+        title.textColor = .white
+        title.frame = CGRect(x: 20, y: 65, width: 285, height: 26)
+        view.addSubview(title)
+        let notes = updateNotes?.replacingOccurrences(of: "<[^>]*>", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let summary = NSTextField(wrappingLabelWithString: notes ?? NSLocalizedString("An update is ready to install.", comment: ""))
+        summary.font = .systemFont(ofSize: 12, weight: .medium)
+        summary.textColor = .white
+        summary.maximumNumberOfLines = 3
+        summary.lineBreakMode = .byTruncatingTail
+        summary.frame = CGRect(x: 20, y: 12, width: 290, height: 48)
+        view.addSubview(summary)
+        return view
     }
 
     @objc private func checkUpdates() { updates.checkForUpdates(nil) }
@@ -449,6 +495,8 @@ extension AppDelegate: SPUStandardUserDriverDelegate {
         guard ScreenshotController.shared.isSupported else { return }
         for url in urls where url.isFileURL { ScreenshotController.shared.openFile(url) }
     }
+
+    @objc private func searchShots() { HistorySearch.shared.show() }
 
     @objc private func toggleHistory() {
         if ShotHistory.shared.enabled && !confirmClear() { return }

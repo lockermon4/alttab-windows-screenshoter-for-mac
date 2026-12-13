@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// Окно со стоп-кадром одного монитора.
 final class ScreenshotOverlayWindow: NSWindow, NSWindowDelegate {
@@ -72,6 +73,13 @@ final class ScreenshotOverlayWindow: NSWindow, NSWindowDelegate {
         frameMenu.target = self
         frameMenu.action = #selector(addFrame(_:))
         let tools = NSStackView(views: [qr, frameMenu])
+        let redact = NSButton(title: NSLocalizedString("Redact", comment: ""), target: self, action: #selector(redactText(_:)))
+        redact.toolTip = NSLocalizedString("Hide lines with emails, phone numbers, cards and passwords", comment: "")
+        tools.addArrangedSubview(redact)
+        if #available(macOS 14.4, *) {
+            let translate = NSHostingView(rootView: TranslateShot { [weak self] in self?.overlayView.editedImage() })
+            tools.addArrangedSubview(translate)
+        }
         tools.setFrameSize(tools.fittingSize)
         tools.setFrameOrigin(CGPoint(x: 12, y: size.height - (zoomBarHeight + tools.frame.height) / 2))
         root.addSubview(tools)
@@ -108,6 +116,22 @@ final class ScreenshotOverlayWindow: NSWindow, NSWindowDelegate {
         overlayView.autoresizingMask = [.width, .height]
         container.addSubview(overlayView)
         return container
+    }
+
+    @objc private func redactText(_ button: NSButton) {
+        guard let image = overlayView.editedImage() else { return }
+        button.isEnabled = false
+        ShotText.read(image) { [weak self, weak button] lines in
+            button?.isEnabled = true
+            guard let self, self.isVisible else { return }
+            let boxes = lines.filter { ShotText.sensitive($0.text) }.map(\.box)
+            guard !boxes.isEmpty else {
+                Toast.show(NSLocalizedString("No sensitive lines detected. Check the image.", comment: ""))
+                return
+            }
+            self.overlayView.redact(boxes)
+            Toast.show(NSLocalizedString("Check the masked lines before copying. Undo with ⌘Z.", comment: ""))
+        }
     }
 
     @objc private func scanQR() {
@@ -167,7 +191,7 @@ final class ScreenshotOverlayWindow: NSWindow, NSWindowDelegate {
 /// Выделение, рисование, лупа. Координаты — точки, начало в левом верхнем углу (isFlipped).
 final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
     enum Tool {
-        case pen, line, arrow, rect, ellipse, marker, text, pixelate, blur, erase, eraser
+        case pen, line, arrow, rect, ellipse, marker, text, pixelate, blur, erase, eraser, redact
 
         var isImageEffect: Bool { self == .pixelate || self == .blur || self == .erase }
         var usesRectangle: Bool { self == .rect || self == .ellipse || isImageEffect }
@@ -185,6 +209,7 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
         var patch: CGImage?
         var patchRect: CGRect = .zero
         var patchPixels: CGRect?
+        var masks: [CGRect] = []
 
         var textAttributes: [NSAttributedString.Key: Any] {
             [.font: NSFont.boldSystemFont(ofSize: 14 + width * 3), .foregroundColor: color]
@@ -360,6 +385,9 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
                     ctx.setLineDash(phase: 0, lengths: [5, 3])
                     ctx.stroke(s.rect)
                 }
+            case .redact:
+                ctx.setFillColor(NSColor.black.cgColor)
+                ctx.fill(s.masks)
             case .eraser:
                 break
             }
@@ -933,11 +961,22 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
         guard !sel.isEmpty else { return }
         if mode == .erasing { commitErasure() }
         commitText()
-        guard let img = render(withShapes: how != .ocr) else { return }
+        guard let img = render(withShapes: true) else { return }
         let onScreen = isEditor ? sel.intersection(visibleRect) : sel
         var screenRect = convert(onScreen.isEmpty ? visibleRect : onScreen, to: nil)
         if let w = window { screenRect = w.convertToScreen(screenRect) }
         controller.finish(img, scale: outputScale, how: how, screenRect: screenRect, from: window)
+    }
+
+    func redact(_ boxes: [CGRect]) {
+        let masks = boxes.map { box in
+            CGRect(x: imageRect.minX + box.minX * imageRect.width,
+                   y: imageRect.minY + (1 - box.maxY) * imageRect.height,
+                   width: box.width * imageRect.width, height: box.height * imageRect.height)
+                .insetBy(dx: -4, dy: -3).intersection(imageRect)
+        }
+        append(Shape(tool: .redact, color: .black, width: 1, points: [], masks: masks))
+        needsDisplay = true
     }
 
     func editedImage() -> CGImage? {

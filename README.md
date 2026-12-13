@@ -2,6 +2,8 @@
 
 # QuickTab
 
+In 1.2.0, hover over the preview stack to choose from up to five captures. The switcher magnifier searches text in the last 20 shots. The editor adds system translation (macOS 14.4+) and automatic redaction. Review the result before sharing. The original may remain in history, on the clipboard or on disk.
+
 <img src="Resources/AppIcon-1024.png" width="128" alt="">
 
 **Windows-style Alt+Tab plus a Lightshot-style screenshot tool for macOS.**

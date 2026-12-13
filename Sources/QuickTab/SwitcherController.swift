@@ -15,6 +15,8 @@ final class SwitcherController {
     var modifier: CGEventFlags = .maskAlternate
 
     init() {
+        panel.search.target = self
+        panel.search.action = #selector(searchShots)
         panel.history.onOpen = { [weak self] url in
             self?.end()
             ScreenshotController.shared.openFile(url)
@@ -25,6 +27,11 @@ final class SwitcherController {
             self?.commit()
         }
         Previews.shared.onUpdate = { [weak self] id, img in self?.panel.setPreview(id, img) }
+    }
+
+    @objc private func searchShots() {
+        end()
+        HistorySearch.shared.show()
     }
 
     private var warmedUp = false
