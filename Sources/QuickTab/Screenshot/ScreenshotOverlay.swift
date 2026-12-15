@@ -67,7 +67,10 @@ final class ScreenshotOverlayWindow: NSWindow, NSWindowDelegate {
 
         toolbar.setFrameOrigin(CGPoint(x: max(0, (size.width - toolbar.frame.width) / 2), y: 4))
         root.addSubview(toolbar)
-        let qr = NSButton(title: NSLocalizedString("Scan QR", comment: ""), target: self, action: #selector(scanQR))
+        let scanTitle = NSLocalizedString("Scan QR", comment: "")
+        let qr = NSButton(image: NSImage(systemSymbolName: "qrcode.viewfinder", accessibilityDescription: scanTitle) ?? NSImage(),
+                          target: self, action: #selector(scanQR))
+        qr.toolTip = scanTitle
         let frameMenu = NSPopUpButton(frame: .zero, pullsDown: true)
         frameMenu.addItems(withTitles: ["Frame…", "Violet gradient", "Graphite", "Pearl"].map { NSLocalizedString($0, comment: "") })
         frameMenu.target = self
@@ -80,6 +83,13 @@ final class ScreenshotOverlayWindow: NSWindow, NSWindowDelegate {
             let translate = NSHostingView(rootView: TranslateShot { [weak self] in self?.overlayView.editedImage() })
             tools.addArrangedSubview(translate)
         }
+        let select = NSButton(image: NSImage(systemSymbolName: "text.cursor", accessibilityDescription: NSLocalizedString("Select text", comment: "")) ?? NSImage(),
+                              target: self, action: #selector(toggleTextSelection))
+        select.toolTip = NSLocalizedString("Select text", comment: "")
+        select.setButtonType(.pushOnPushOff)
+        tools.addArrangedSubview(select)
+        textButton = select
+        editorTools = tools
         tools.setFrameSize(tools.fittingSize)
         tools.setFrameOrigin(CGPoint(x: 12, y: size.height - (zoomBarHeight + tools.frame.height) / 2))
         root.addSubview(tools)
@@ -93,6 +103,74 @@ final class ScreenshotOverlayWindow: NSWindow, NSWindowDelegate {
                                                name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         updateZoomLabel()
         overlayView.selectAll()
+    }
+
+    private weak var textButton: NSButton?
+    private weak var editorTools: NSStackView?
+    private var selectionLayer: TextSelectionView?
+    private var recognized: (revision: Int, lines: [ShotText.Line])?
+    private var readingRevision: Int?
+    private let selectionBar = NSStackView()
+    private let selectionHint = NSTextField(labelWithString: "")
+    private lazy var copySelection = NSButton(title: NSLocalizedString("Copy", comment: ""), target: self, action: #selector(copyWords))
+
+    @objc private func toggleTextSelection() {
+        if let layer = selectionLayer {
+            layer.removeFromSuperview()
+            selectionLayer = nil
+            selectionBar.removeFromSuperview()
+            overlayView.toolbar.isHidden = false
+            editorTools?.isHidden = false
+            textButton?.state = .off
+            makeFirstResponder(overlayView)
+            return
+        }
+        guard let document = editorScrollView?.documentView else { return }
+        overlayView.setTool(nil)
+        let revision = overlayView.editRevision
+        let layer = TextSelectionView(frame: document.bounds)
+        selectionLayer = layer
+        layer.onExit = { [weak self] in self?.toggleTextSelection() }
+        layer.onChange = { [weak self] hasSelection in self?.copySelection.isEnabled = hasSelection }
+        document.addSubview(layer)
+        makeFirstResponder(layer)
+        overlayView.toolbar.isHidden = true
+        editorTools?.isHidden = true
+        selectionHint.stringValue = NSLocalizedString("Recognizing text…", comment: "")
+        copySelection.isEnabled = false
+        if selectionBar.arrangedSubviews.isEmpty {
+            selectionBar.addArrangedSubview(selectionHint)
+            selectionBar.addArrangedSubview(copySelection)
+            selectionBar.addArrangedSubview(NSButton(title: NSLocalizedString("Done", comment: ""), target: self, action: #selector(toggleTextSelection)))
+        }
+        selectionBar.frame = CGRect(x: 12, y: 4, width: document.bounds.width - 24, height: overlayView.toolbar.frame.height)
+        contentView?.addSubview(selectionBar)
+        if let recognized, recognized.revision == revision {
+            showWords(recognized.lines)
+            return
+        }
+        guard readingRevision != revision else { return }
+        guard let image = overlayView.editedImage() else { toggleTextSelection(); return }
+        readingRevision = revision
+        ShotText.read(image, multilingual: true, includeWords: true) { [weak self] lines in
+            guard let self, self.readingRevision == revision else { return }
+            self.readingRevision = nil
+            guard self.overlayView.editRevision == revision, self.isVisible else { return }
+            if !lines.isEmpty { self.recognized = (revision, lines) }
+            self.showWords(lines)
+        }
+    }
+
+    private func showWords(_ lines: [ShotText.Line]) {
+        selectionLayer?.load(lines, imageRect: overlayView.imageRect)
+        selectionHint.stringValue = NSLocalizedString(lines.isEmpty ? "No text found" : "Drag to select · ⌘C to copy · Esc to finish", comment: "")
+    }
+
+    @objc private func copyWords() { selectionLayer?.copyWords() }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let layer = selectionLayer, layer.handleKey(event) { return true }
+        return super.performKeyEquivalent(with: event)
     }
 
     private var editorScrollView: NSScrollView?
@@ -121,8 +199,10 @@ final class ScreenshotOverlayWindow: NSWindow, NSWindowDelegate {
     @objc private func redactText(_ button: NSButton) {
         guard let image = overlayView.editedImage() else { return }
         button.isEnabled = false
+        textButton?.isEnabled = false
         ShotText.read(image) { [weak self, weak button] lines in
             button?.isEnabled = true
+            self?.textButton?.isEnabled = true
             guard let self, self.isVisible else { return }
             let boxes = lines.filter { ShotText.sensitive($0.text) }.map(\.box)
             guard !boxes.isEmpty else {
@@ -239,7 +319,10 @@ final class ScreenshotOverlayView: NSView, NSTextFieldDelegate {
     private(set) var tool: Tool?
     private(set) var colorIndex = 0
     private(set) var widthIndex = 1
-    private var shapes: [Shape] = []
+    private(set) var editRevision = 0
+    private var shapes: [Shape] = [] {
+        didSet { editRevision &+= 1 }
+    }
     private var undoSteps: [UndoStep] = []
     private var erasedFrom: [Shape]?
     private var current: Shape?

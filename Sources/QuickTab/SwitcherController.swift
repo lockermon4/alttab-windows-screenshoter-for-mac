@@ -15,12 +15,7 @@ final class SwitcherController {
     var modifier: CGEventFlags = .maskAlternate
 
     init() {
-        panel.search.target = self
-        panel.search.action = #selector(searchShots)
-        panel.history.onOpen = { [weak self] url in
-            self?.end()
-            ScreenshotController.shared.openFile(url)
-        }
+        panel.onQuit = { [weak self] i in self?.quitApplication(at: i) }
         panel.onClose = { [weak self] i in self?.closeWindow(at: i) }
         panel.onClick = { [weak self] i in
             self?.index = i
@@ -29,25 +24,9 @@ final class SwitcherController {
         Previews.shared.onUpdate = { [weak self] id, img in self?.panel.setPreview(id, img) }
     }
 
-    @objc private func searchShots() {
-        end()
-        HistorySearch.shared.show()
-    }
-
-    private var warmedUp = false
-
     func update(_ list: [WindowInfo]) {
         windows = list
         Previews.shared.prune(keeping: Set(list.map(\.id)))
-        if !warmedUp && !list.isEmpty {
-            warmedUp = true
-            warmUpPreviews()
-        }
-    }
-
-    /// Сделать снимки заранее, чтобы при первом ⌥Tab превью уже были.
-    func warmUpPreviews() {
-        Previews.shared.refresh(Array(windows.prefix(30)))
     }
 
     func handle(_ action: HotkeyTap.Action) {
@@ -74,9 +53,6 @@ final class SwitcherController {
         let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let start = (list[0].pid == frontPID && !list[0].isMinimized) ? 1 : 0
         index = reverse ? list.count - 1 : min(start, list.count - 1)
-        // Снимки обновляются в фоне; панель покажет кэш и подменит картинки по мере готовности.
-        Previews.shared.refresh(Array(list.prefix(30)))
-
         showWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.show() }
         showWork = work
@@ -90,16 +66,39 @@ final class SwitcherController {
             commit()
             return
         }
-        panel.present(s, selected: index, previews: Previews.shared.enabled && Previews.shared.hasPermission)
+        presentPage(s)
         // Finder owns mouse events during a drag. Sample only while the panel is open.
         lastPointer = NSEvent.pressedMouseButtons & 1 == 0 ? NSEvent.mouseLocation : nil
-        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
             self?.updateHover()
         }
         hoverTimer?.invalidate()
         hoverTimer = timer
         RunLoop.main.add(timer, forMode: .common)
         updateHover()
+    }
+
+    private func presentPage(_ windows: [WindowInfo]) {
+        let previews = Previews.shared.enabled && Previews.shared.hasPermission
+        panel.present(windows, selected: index, previews: previews)
+        if previews {
+            Previews.shared.start(Array(windows[panel.visibleRange])) { [weak self] in
+                guard let self, let list = self.session, list.indices.contains(self.index) else { return nil }
+                return list[self.index].id
+            }
+        }
+    }
+
+    private func quitApplication(at position: Int) {
+        guard panel.isVisible, let session, session.indices.contains(position) else { return }
+        let target = session[position]
+        end()
+        guard let app = NSRunningApplication(processIdentifier: target.pid),
+              app.processIdentifier != getpid(), app.activationPolicy == .regular,
+              app.bundleIdentifier != "com.apple.finder", app.terminate() else {
+            Toast.show(NSLocalizedString("Couldn’t quit this app", comment: ""))
+            return
+        }
     }
 
     private func updateHover() {
@@ -116,7 +115,10 @@ final class SwitcherController {
         guard let s = session, !s.isEmpty else { return }
         lastPointer = NSEvent.mouseLocation
         index = (index + d + s.count) % s.count
-        if panel.isVisible { panel.select(index) }
+        if panel.isVisible {
+            if panel.visibleRange.contains(index) { panel.select(index) }
+            else { presentPage(s) }
+        }
     }
 
     private func closeWindow(at position: Int) {
@@ -150,6 +152,7 @@ final class SwitcherController {
         session = nil
         showWork?.cancel()
         showWork = nil
+        Previews.shared.stop()
         panel.orderOut(nil)
     }
 }

@@ -8,6 +8,10 @@ final class HotkeyTap {
         case next, previous, commit, cancel, close
     }
 
+    static let quitKey: UInt16 = 12 // Q
+    static let quitMods: NSEvent.ModifierFlags = [.control, .option, .command]
+    static let quitCombo = Combo(keyCode: Int64(quitKey), flags: CGEventFlags(rawValue: UInt64(quitMods.rawValue)))
+    var onQuit: (() -> Void)?
     var onAction: ((Action) -> Void)?
     /// Горячая клавиша скриншота (вызывается на главном потоке).
     var onScreenshot: (() -> Void)?
@@ -100,6 +104,17 @@ final class HotkeyTap {
         let mod = modifier
         let flags = event.flags
         let other: CGEventFlags = mod == .maskCommand ? [.maskControl, .maskAlternate] : [.maskControl, .maskCommand]
+
+        if type == .keyDown || type == .keyUp {
+            let combo = Combo(keyCode: event.getIntegerValueField(.keyboardEventKeycode),
+                              flags: flags.intersection(Self.modMask))
+            if combo == Self.quitCombo && combo != screenshotHotkey && combo != fullScreenshotHotkey {
+                if type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+                    DispatchQueue.main.async { [weak self] in self?.onQuit?() }
+                }
+                return nil
+            }
+        }
 
         switch type {
         case .flagsChanged:

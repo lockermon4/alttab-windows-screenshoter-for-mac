@@ -2,7 +2,7 @@
 
 # QuickTab
 
-In 1.2.0, hover over the preview stack to choose from up to five captures. The switcher magnifier searches text in the last 20 shots. The editor adds system translation (macOS 14.4+) and automatic redaction. Review the result before sharing. The original may remain in history, on the clipboard or on disk.
+Hover over the preview stack to choose from up to five captures. Search the last 20 shots by text in the Screenshots menu. The editor adds system translation (macOS 14.4+) and automatic redaction. Review the result before sharing. The original may remain in history, on the clipboard or on disk.
 
 <img src="Resources/AppIcon-1024.png" width="128" alt="">
 
@@ -31,8 +31,8 @@ The switcher and the screenshot tool are turned on and off **independently** fro
   - Windows are raised through WindowServer.
   - Each new press cancels the unfinished previous one, so a frozen app doesn't slow the switcher down.
 - A quick `⌥Tab` switches straight to the previous window without even drawing the panel.
-- **Window previews are optional** (menu checkbox, off by default, macOS 14+). They need Screen Recording. Thumbnails are captured in the background and cached, so they don't slow the switcher down.
-- **Built-in freeze-frame screenshots** (like Lightshot/Shottr, macOS 14+). Press the hotkey (default `⌘⇧2`, changeable in the menu), the screen freezes at that moment, select an area and it's already on the clipboard. Needs Screen Recording. Can be turned off in the menu.
+- **Window previews are optional** (in switcher settings, off by default, macOS 14+). They need Screen Recording. Thumbnails are captured in the background and cached, so they don't slow the switcher down.
+- **Built-in freeze-frame screenshots** (like Lightshot/Shottr, macOS 14+). Press the hotkey (default `⌘⇧2`, changeable in settings), the screen freezes at that moment, select an area and it's already on the clipboard. Needs Screen Recording. Can be turned off in settings.
 
 ## Controls
 
@@ -44,25 +44,31 @@ The switcher and the screenshot tool are turned on and off **independently** fro
 | release `⌥`, `Return`, mouse click | switch |
 | `Esc` | cancel |
 
-From the menu (menu-bar icon) you can:
+Open **Settings…** from the QuickTab menu to
 - turn the window switcher on or off (**Window switcher → Enabled**; screenshots keep working);
 - change the shortcut to `⌘Tab` (**Shortcut → ⌘Tab (replaces system one)**). The system ⌘Tab is disabled while QuickTab runs and comes back when QuickTab exits: via **Quit QuickTab**, `pkill`, Ctrl+C in Terminal, or logging out. If QuickTab crashed and the system ⌘Tab doesn't work, start QuickTab and quit it from the menu, or switch the shortcut back to **⌥Tab**; as a last resort, log out and back in;
 - turn on **Window previews** (asks for Screen Recording; restart QuickTab after granting it);
 - turn on **Launch at login**.
 
-In 1.1.0, hover over a window and click the close button or press `⌘W`. When dragging a file, release the switcher modifier over the target card and drop the file into the activated window.
+Hover over a window. Click × or press `⌘W` to close it. The power button asks the app to quit normally with all its windows, except for Finder. Press `⌃⌥⌘Q` to quit QuickTab.
 
-Click a thumbnail below the windows to edit one of the last 20 screenshots. QuickTab keeps them locally in `~/Library/Application Support/QuickTab/History`, including clipboard-only captures. The Screenshots menu lets you clear or disable history and edit an image from a file or the clipboard. In the editor, Scan QR shows the code contents and Frame opens a styled copy with a background, shadow and rounded corners.
+Switcher settings include background transparency, animations and Liquid Glass (macOS 26+). Live previews refresh the selected window up to four times per second and cycle through the others. They stop when the panel closes and stay static in Low Power Mode.
+
+When dragging a file, release the switcher modifier over the target card and drop the file into the activated window.
+
+Choose Screenshots → Search screenshots and double-click a result to edit it. QuickTab keeps them locally in `~/Library/Application Support/QuickTab/History`, including clipboard-only captures. Clear or disable history in screenshot settings. Open a file or clipboard image from the Screenshots menu. In the editor, Scan QR shows the code contents and Frame opens a styled copy with a background, shadow and rounded corners.
 
 ## Screenshots
 
 Press the hotkey (default `⌘⇧2`): the screen freezes, select an area with the mouse, and the image lands on the clipboard. Requires macOS 14+.
 
-After copying or saving, the thumbnail appears in the bottom-right corner of the display for 10 seconds. Click it to open the screenshot in the editor. Press `⌘C` to copy the edited image or `⌘S` to save it to your folder.
+After copying or saving, the thumbnail appears in the bottom-right corner of the display for 10 seconds. Click it to open the screenshot in the editor. Drag it to a chat or Finder to share a PNG without changing the clipboard.
+
+Click Select text (the text cursor) and drag over words after recognition finishes. Press `⌘A` to select all, `⌘C` to copy text and `Esc` to resume editing. Press `⌘C` to copy the edited image or `⌘S` to save it to your folder.
 
 Zoom in the editor with `+` and `−` or pinch on a trackpad, then scroll to move around the image. Click the percentage or press `⌘0` to reset the view. Hover over a tool to see its name and shortcut.
 
-In the menu, under **Screenshots**:
+Capture and open your folder from **Screenshots**. Change options under **Settings → Screenshots**.
 - **Enabled** — turn the feature on or off;
 - **Capture area** — same as the hotkey;
 - **Capture full screen** — capture the whole screen (default `⌘⇧1`);

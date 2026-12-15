@@ -1,12 +1,18 @@
 import AppKit
+import SwiftUI
+import Combine
 import ServiceManagement
 import UniformTypeIdentifiers
 import Sparkle
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, ObservableObject {
+    private var settingsWindow: NSWindow?
+    let objectWillChange = ObservableObjectPublisher()
     private lazy var updates = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: self)
     private var availableVersion: String?
     private var updateNotes: String?
+    private var updateBanner: NSPanel?
+    private var bannerTimer: Timer?
     private let tap = HotkeyTap()
     private let controller = SwitcherController()
     private var statusItem: NSStatusItem!
@@ -50,6 +56,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupStatusItem()
         if Bundle.main.bundleURL.pathExtension == "app" { updates.startUpdater() }
         applyModifier()
+        tap.onQuit = { [weak self] in
+            if !HotkeyRecorder.shared.isRecording { self?.quitQuickTab() }
+        }
         tap.onScreenshot = { ScreenshotController.shared.capture() }
         tap.onFullScreenshot = { ScreenshotController.shared.captureFullScreen() }
         applyScreenshotHotkey()
@@ -146,6 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) { rebuildMenu() }
 
     private func rebuildMenu() {
+        objectWillChange.send()
         menu.removeAllItems()
         if let version = availableVersion {
             let card = NSMenuItem()
@@ -155,25 +165,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                  #selector(checkUpdates), in: menu).image = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: nil)
             menu.addItem(.separator())
         }
-        let status = NSMenuItem(title: started ? NSLocalizedString("QuickTab is running", comment: "") : NSLocalizedString("Accessibility access required…", comment: ""),
-                                action: started ? nil : #selector(showPermissions), keyEquivalent: "")
-        status.target = self
-        menu.addItem(status)
-
-        // Подсказку про «Запись экрана» показываем один раз: либо у превью, либо у скриншотов.
-        let previewHintShown = addSwitcherItems()
-        addScreenshotItems(previewHintShown: previewHintShown)
-
-        menu.addItem(.separator())
+        if !started {
+            item(NSLocalizedString("Accessibility access required…", comment: ""), #selector(showPermissions), in: menu)
+        }
+        let preferences = item(NSLocalizedString("Settings…", comment: ""), #selector(showSettings), in: menu)
+        preferences.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+        preferences.keyEquivalent = ","
+        if ScreenshotController.shared.isSupported && ScreenshotSettings.enabled {
+            let shots = submenu(NSLocalizedString("Screenshots", comment: ""), in: menu)
+            showHotkey(item(NSLocalizedString("Capture area", comment: ""), #selector(takeScreenshot), in: shots),
+                       keyName: ScreenshotSettings.keyName, mods: ScreenshotSettings.mods, description: ScreenshotSettings.hotkeyDescription)
+            showHotkey(item(NSLocalizedString("Capture full screen", comment: ""), #selector(takeFullScreenshot), in: shots),
+                       keyName: ScreenshotSettings.fullKeyName, mods: ScreenshotSettings.fullMods, description: ScreenshotSettings.fullHotkeyDescription)
+            shots.addItem(.separator())
+            item(NSLocalizedString("Edit image…", comment: ""), #selector(editFile), in: shots)
+            item(NSLocalizedString("Edit clipboard image", comment: ""), #selector(editClipboard), in: shots)
+            if ShotHistory.shared.enabled {
+                item(NSLocalizedString("Search screenshots", comment: ""), #selector(searchShots), in: shots)
+            }
+            item(NSLocalizedString("Open folder", comment: ""), #selector(openScreenshotFolder), in: shots)
+        }
         if availableVersion == nil {
             item(NSLocalizedString("Check for updates…", comment: ""), #selector(checkUpdates), in: menu)
         }
-        item(NSLocalizedString("Automatically check for updates", comment: ""), #selector(toggleUpdates), in: menu).state =
-            updates.updater.automaticallyChecksForUpdates ? .on : .off
-        let login = item(NSLocalizedString("Launch at login", comment: ""), #selector(toggleLogin), in: menu)
-        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        item(NSLocalizedString("Permissions…", comment: ""), #selector(showPermissions), in: menu)
-        menu.addItem(NSMenuItem(title: NSLocalizedString("Quit QuickTab", comment: ""), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.addItem(.separator())
+        let quit = item(NSLocalizedString("Quit QuickTab", comment: ""), #selector(quitQuickTab), in: menu)
+        if tap.isRunning && tap.screenshotHotkey != HotkeyTap.quitCombo && tap.fullScreenshotHotkey != HotkeyTap.quitCombo {
+            quit.keyEquivalent = "q"
+            quit.keyEquivalentModifierMask = HotkeyTap.quitMods
+        }
         statusItem.menu = menu
     }
 
@@ -193,17 +213,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return sub
     }
 
-    private func section(_ title: String) {
-        menu.addItem(.separator())
-        if #available(macOS 14.0, *) {
-            menu.addItem(.sectionHeader(title: title))
-        } else {
-            let h = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            h.isEnabled = false
-            menu.addItem(h)
-        }
-    }
-
     /// Показывает сочетание справа, как системный key equivalent; если клавишу так не выразить (F5, стрелки…) — в заголовке.
     private func showHotkey(_ i: NSMenuItem, keyName: String, mods: NSEvent.ModifierFlags, description: String) {
         if keyName.count == 1, let c = keyName.unicodeScalars.first, c.isASCII, c.properties.isGraphemeBase {
@@ -212,74 +221,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             i.title += "   " + description
         }
-    }
-
-    /// Возвращает true, если показана подсказка про «Запись экрана».
-    private func addSwitcherItems() -> Bool {
-        section(NSLocalizedString("Window switcher", comment: ""))
-        item(NSLocalizedString("Enabled", comment: ""), #selector(toggleSwitcher), in: menu).state = switcherEnabled ? .on : .off
-        guard switcherEnabled else { return false }
-
-        let shortcut = submenu(String(format: NSLocalizedString("Shortcut: %@", comment: ""), useCommand ? "⌘Tab" : "⌥Tab"), in: menu)
-        item("⌥Tab", #selector(useOption), in: shortcut).state = useCommand ? .off : .on
-        item(NSLocalizedString("⌘Tab (replaces system one)", comment: ""), #selector(useCmd), in: shortcut).state = useCommand ? .on : .off
-
-        guard Previews.shared.isSupported else { return false }
-        item(NSLocalizedString("Window previews", comment: ""), #selector(togglePreviews), in: menu).state = Previews.shared.enabled ? .on : .off
-        guard Previews.shared.enabled && !Previews.shared.hasPermission else { return false }
-        item(NSLocalizedString("Allow Screen Recording…", comment: ""), #selector(openScreenRecording), in: menu)
-        item(NSLocalizedString("Restart QuickTab (after granting permission)", comment: ""), #selector(relaunch), in: menu)
-        return true
-    }
-
-    // MARK: - Скриншоты
-
-    private func addScreenshotItems(previewHintShown: Bool) {
-        let shots = ScreenshotController.shared
-        guard shots.isSupported else { return }
-        section(NSLocalizedString("Screenshots", comment: ""))
-        item(NSLocalizedString("Enabled", comment: ""), #selector(toggleScreenshots), in: menu).state = ScreenshotSettings.enabled ? .on : .off
-        guard ScreenshotSettings.enabled else { return }
-
-        item(NSLocalizedString("Edit image…", comment: ""), #selector(editFile), in: menu)
-        item(NSLocalizedString("Edit clipboard image", comment: ""), #selector(editClipboard), in: menu)
-        item(NSLocalizedString("Keep 20 recent screenshots in switcher", comment: ""), #selector(toggleHistory), in: menu).state =
-            ShotHistory.shared.enabled ? .on : .off
-        if ShotHistory.shared.enabled {
-            item(NSLocalizedString("Search screenshots", comment: ""), #selector(searchShots), in: menu)
-        }
-        item(NSLocalizedString("Clear screenshot history…", comment: ""), #selector(clearHistory), in: menu)
-        showHotkey(item(NSLocalizedString("Capture area", comment: ""), #selector(takeScreenshot), in: menu),
-                   keyName: ScreenshotSettings.keyName, mods: ScreenshotSettings.mods, description: ScreenshotSettings.hotkeyDescription)
-        showHotkey(item(NSLocalizedString("Capture full screen", comment: ""), #selector(takeFullScreenshot), in: menu),
-                   keyName: ScreenshotSettings.fullKeyName, mods: ScreenshotSettings.fullMods, description: ScreenshotSettings.fullHotkeyDescription)
-
-        let hotkeys = submenu(NSLocalizedString("Hotkeys", comment: ""), in: menu)
-        item(String(format: NSLocalizedString("Area: %@ — change…", comment: ""), ScreenshotSettings.hotkeyDescription), #selector(changeScreenshotHotkey), in: hotkeys)
-        item(String(format: NSLocalizedString("Full screen: %@ — change…", comment: ""), ScreenshotSettings.fullHotkeyDescription), #selector(changeFullScreenshotHotkey), in: hotkeys)
-
-        let after = submenu(NSLocalizedString("After capture", comment: ""), in: menu)
-        let modes: [(AfterSelect, String)] = [
-            (.copy, NSLocalizedString("Copy immediately", comment: "")),
-            (.save, NSLocalizedString("Copy and save to folder", comment: "")),
-            (.editor, NSLocalizedString("Open drawing panel", comment: "")),
-        ]
-        for (mode, title) in modes {
-            let i = item(title, #selector(setAfterSelect(_:)), in: after)
-            i.representedObject = mode.rawValue
-            i.state = ScreenshotSettings.after == mode ? .on : .off
-        }
-
-        let folder = submenu(NSLocalizedString("Folder", comment: ""), in: menu)
-        item(NSLocalizedString("Open folder", comment: ""), #selector(openScreenshotFolder), in: folder)
-        item(String(format: NSLocalizedString("Change… (current: %@)", comment: ""), ScreenshotSettings.saveDir.lastPathComponent), #selector(chooseScreenshotFolder), in: folder)
-
-        let rec = submenu(NSLocalizedString("Screen Recording", comment: ""), in: menu)
-        if !shots.hasPermission && !previewHintShown {
-            item(NSLocalizedString("Allow Screen Recording…", comment: ""), #selector(openScreenRecording), in: rec)
-            item(NSLocalizedString("Restart QuickTab (after granting permission)", comment: ""), #selector(relaunch), in: rec)
-        }
-        item(NSLocalizedString("Reset Screen Recording permission…", comment: ""), #selector(resetScreenRecording), in: rec)
     }
 
     @objc private func toggleSwitcher() {
@@ -349,13 +290,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         tap.fullScreenshotHotkey = nil
     }
 
-    @objc private func setAfterSelect(_ sender: NSMenuItem) {
-        if let raw = sender.representedObject as? String, let mode = AfterSelect(rawValue: raw) {
-            ScreenshotSettings.after = mode
-        }
-        rebuildMenu()
-    }
-
     @objc private func chooseScreenshotFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -378,12 +312,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.open(dir)
     }
 
-    @objc private func useOption() { useCommand = false; rebuildMenu() }
-    @objc private func useCmd() { useCommand = true; rebuildMenu() }
-
     @objc private func togglePreviews() {
         Previews.shared.setEnabled(!Previews.shared.enabled)
-        if Previews.shared.enabled { controller.warmUpPreviews() }
         rebuildMenu()
     }
 
@@ -418,11 +348,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         rebuildMenu()
     }
 
+    @objc private func quitQuickTab() {
+        menu.cancelTracking()
+        NSApp.terminate(nil)
+    }
+
     @objc private func showPermissions() { PermissionsWindow.shared.show() }
 }
 
 extension AppDelegate: SPUStandardUserDriverDelegate {
     var supportsGentleScheduledUpdateReminders: Bool { true }
+
+    func standardUserDriverShouldHandleShowingScheduledUpdate(_ update: SUAppcastItem,
+                                                              andInImmediateFocus immediateFocus: Bool) -> Bool {
+        update.isCriticalUpdate || update.isMajorUpgrade
+    }
 
     func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem,
                                                   state: SPUUserUpdateState) {
@@ -432,9 +372,55 @@ extension AppDelegate: SPUStandardUserDriverDelegate {
         statusItem.button?.title = " ✦"
         statusItem.button?.toolTip = String(format: NSLocalizedString("Install QuickTab %@…", comment: ""), update.displayVersionString)
         statusItem.length = NSStatusItem.variableLength
+        if !handleShowingUpdate { showUpdateBanner(version: update.displayVersionString) }
+    }
+
+    private func showUpdateBanner(version: String) {
+        dismissUpdateBanner()
+        guard let screen = statusItem.button?.window?.screen ?? NSScreen.main else { return }
+        let card = updateCard(version: version)
+        let area = screen.visibleFrame
+        let frame = CGRect(x: area.maxX - card.frame.width - 10, y: area.maxY - card.frame.height - 8,
+                           width: card.frame.width, height: card.frame.height)
+        let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.level = .statusBar
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.sharingType = .none
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        panel.contentView = card
+        let open = NSButton(title: "", target: self, action: #selector(checkUpdates))
+        open.frame = card.bounds
+        open.isBordered = false
+        open.setAccessibilityLabel(String(format: NSLocalizedString("Install QuickTab %@…", comment: ""), version))
+        open.toolTip = open.accessibilityLabel()
+        card.addSubview(open)
+        let close = NSButton(image: NSImage(systemSymbolName: "xmark.circle.fill",
+                                           accessibilityDescription: NSLocalizedString("Close", comment: ""))!,
+                             target: self, action: #selector(dismissUpdateBanner))
+        close.frame = CGRect(x: 290, y: 70, width: 24, height: 24)
+        close.isBordered = false
+        close.contentTintColor = .white
+        card.addSubview(close)
+        updateBanner = panel
+        panel.orderFrontRegardless()
+        bannerTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: false) { [weak self] _ in
+            self?.dismissUpdateBanner()
+        }
+    }
+
+    @objc private func dismissUpdateBanner() {
+        bannerTimer?.invalidate()
+        bannerTimer = nil
+        updateBanner?.orderOut(nil)
+        updateBanner = nil
     }
 
     func standardUserDriverWillFinishUpdateSession() {
+        dismissUpdateBanner()
         availableVersion = nil
         updateNotes = nil
         statusItem.button?.imagePosition = .imageOnly
@@ -471,7 +457,10 @@ extension AppDelegate: SPUStandardUserDriverDelegate {
         return view
     }
 
-    @objc private func checkUpdates() { updates.checkForUpdates(nil) }
+    @objc private func checkUpdates() {
+        dismissUpdateBanner()
+        updates.checkForUpdates(nil)
+    }
 
     @objc private func toggleUpdates() { updates.updater.automaticallyChecksForUpdates.toggle() }
 
@@ -501,6 +490,7 @@ extension AppDelegate: SPUStandardUserDriverDelegate {
     @objc private func toggleHistory() {
         if ShotHistory.shared.enabled && !confirmClear() { return }
         ShotHistory.shared.enabled.toggle()
+        rebuildMenu()
     }
 
     @objc private func clearHistory() {
@@ -514,5 +504,141 @@ extension AppDelegate: SPUStandardUserDriverDelegate {
         alert.addButton(withTitle: NSLocalizedString("Cancel", comment: ""))
         NSApp.activate(ignoringOtherApps: true)
         return alert.runModal() == .alertFirstButtonReturn
+    }
+}
+
+extension AppDelegate {
+    @objc private func showSettings() {
+        if settingsWindow == nil {
+            let settings = Preferences(app: self)
+            let window = NSWindow(contentViewController: NSHostingController(rootView: settings))
+            window.title = NSLocalizedString("QuickTab Settings", comment: "")
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.isReleasedWhenClosed = false
+            window.center()
+            window.setFrameAutosaveName("QuickTabPreferences")
+            settingsWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        objectWillChange.send()
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    private struct Preferences: View {
+        @ObservedObject var app: AppDelegate
+        @AppStorage("livePreviews") private var live = true
+        @AppStorage("glassSwitcher") private var glass = true
+        @AppStorage("animateSwitcher") private var motion = true
+        @AppStorage("panelTransparency") private var transparency = 0.18
+
+        private func name(_ key: String) -> String { NSLocalizedString(key, comment: "") }
+        private func flag(_ read: @escaping () -> Bool, _ toggle: @escaping () -> Void) -> Binding<Bool> {
+            Binding(get: read, set: { if $0 != read() { toggle() } })
+        }
+
+        var body: some View {
+            TabView {
+                switching.tabItem { Label(name("Window switcher"), systemImage: "rectangle.stack") }
+                if ScreenshotController.shared.isSupported {
+                    screenshots.tabItem { Label(name("Screenshots"), systemImage: "camera.viewfinder") }
+                }
+                general.tabItem { Label(name("General"), systemImage: "gearshape") }
+            }
+            .formStyle(.grouped)
+            .padding(14)
+            .frame(width: 550, height: 510)
+        }
+
+        private var switching: some View {
+            Form {
+                Section {
+                    Toggle(name("Window switcher"), isOn: flag({ app.switcherEnabled }, app.toggleSwitcher))
+                    Picker(name("Shortcut"), selection: Binding(get: { app.useCommand }, set: {
+                        app.useCommand = $0
+                        app.rebuildMenu()
+                    })) {
+                        Text("⌥ Tab").tag(false)
+                        Text(name("⌘Tab (replaces system one)")).tag(true)
+                    }.disabled(!app.switcherEnabled)
+                }
+                if Previews.shared.isSupported {
+                    Section {
+                        Toggle(name("Window previews"), isOn: flag({ Previews.shared.enabled }, app.togglePreviews))
+                        Toggle(name("Live previews"), isOn: $live).disabled(!Previews.shared.enabled)
+                        Text(name("Only while switching. Paused in Low Power Mode."))
+                            .font(.caption).foregroundStyle(.secondary)
+                        if Previews.shared.enabled && !Previews.shared.hasPermission {
+                            Button(name("Allow Screen Recording…"), action: app.openScreenRecording)
+                        }
+                    }.disabled(!app.switcherEnabled)
+                }
+                Section(name("Appearance")) {
+                    #if compiler(>=6.2)
+                    if #available(macOS 26, *) { Toggle("Liquid Glass", isOn: $glass) }
+                    #endif
+                    HStack {
+                        Text(name("Background transparency"))
+                        Slider(value: $transparency, in: 0...0.65)
+                        Text(transparency, format: .percent.precision(.fractionLength(0)))
+                            .monospacedDigit().frame(width: 48)
+                    }.disabled(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)
+                    Toggle(name("Animations"), isOn: $motion)
+                        .disabled(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+                }
+            }
+        }
+
+        private var screenshots: some View {
+            Form {
+                Toggle(name("Screenshots"), isOn: flag({ ScreenshotSettings.enabled }, app.toggleScreenshots))
+                Section(name("Hotkeys")) {
+                    LabeledContent(name("Capture area")) {
+                        Button(ScreenshotSettings.hotkeyDescription, action: app.changeScreenshotHotkey)
+                    }
+                    LabeledContent(name("Capture full screen")) {
+                        Button(ScreenshotSettings.fullHotkeyDescription, action: app.changeFullScreenshotHotkey)
+                    }
+                }.disabled(!ScreenshotSettings.enabled)
+                Section {
+                    Picker(name("After capture"), selection: Binding(get: { ScreenshotSettings.after }, set: {
+                        ScreenshotSettings.after = $0
+                        app.rebuildMenu()
+                    })) {
+                        Text(name("Copy immediately")).tag(AfterSelect.copy)
+                        Text(name("Copy and save to folder")).tag(AfterSelect.save)
+                        Text(name("Open drawing panel")).tag(AfterSelect.editor)
+                    }
+                    LabeledContent(name("Folder")) {
+                        Button(ScreenshotSettings.saveDir.lastPathComponent, action: app.chooseScreenshotFolder)
+                            .help(ScreenshotSettings.saveDir.path)
+                    }
+                }.disabled(!ScreenshotSettings.enabled)
+                Section {
+                    Toggle(name("Keep 20 recent screenshots for search"), isOn: flag({ ShotHistory.shared.enabled }, app.toggleHistory))
+                    Button(name("Clear screenshot history…"), action: app.clearHistory)
+                }
+            }
+        }
+
+        private var general: some View {
+            Form {
+                Section {
+                    LabeledContent("QuickTab", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+                    Toggle(name("Launch at login"), isOn: flag({ SMAppService.mainApp.status == .enabled }, app.toggleLogin))
+                    Toggle(name("Automatically check for updates"), isOn: flag({
+                        app.updates.updater.automaticallyChecksForUpdates
+                    }, { app.toggleUpdates(); app.objectWillChange.send() }))
+                    Button(name("Check for updates…"), action: app.checkUpdates)
+                }
+                Section(name("Screen Recording")) {
+                    HStack {
+                        Button(name("Permissions…"), action: app.showPermissions)
+                        Button(name("Allow Screen Recording…"), action: app.openScreenRecording)
+                    }
+                    Button(name("Restart QuickTab (after granting permission)"), action: app.relaunch)
+                    Button(name("Reset Screen Recording permission…"), action: app.resetScreenRecording)
+                }
+            }
+        }
     }
 }

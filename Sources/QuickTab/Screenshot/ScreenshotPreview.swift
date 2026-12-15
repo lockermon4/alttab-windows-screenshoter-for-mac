@@ -11,6 +11,7 @@ final class ScreenshotPreview: NSPanel {
     private let area: CGRect
     private var shots: [Shot] = []
     private var expanded = false
+    private var dragging = false
     private var timer: Timer?
     private let card = CGSize(width: 188, height: 128)
     private let step: CGFloat = 138
@@ -51,7 +52,7 @@ final class ScreenshotPreview: NSPanel {
     }
 
     private func hover(_ inside: Bool) {
-        guard isVisible else { return }
+        guard isVisible, !dragging else { return }
         timer?.invalidate()
         timer = nil
         let unfold = inside && shots.count > 1
@@ -88,6 +89,14 @@ final class ScreenshotPreview: NSPanel {
             let edit = PreviewButton(image: NSImage(cgImage: shots[i].image, size: .zero), target: self, action: #selector(editClicked(_:)))
             edit.frame = tile.bounds.insetBy(dx: 5, dy: 5)
             edit.tag = i
+            edit.shot = shots[i]
+            edit.toolTip = NSLocalizedString("Click to edit or drag to share", comment: "")
+            edit.dragState = { [weak self] active in
+                guard let self else { return }
+                self.dragging = active
+                self.timer?.invalidate()
+                if !active { self.hover(self.frame.contains(NSEvent.mouseLocation)) }
+            }
             edit.imageScaling = .scaleProportionallyUpOrDown
             edit.isBordered = false
             edit.setAccessibilityLabel(NSLocalizedString("Click to edit screenshot", comment: ""))
@@ -114,7 +123,7 @@ final class ScreenshotPreview: NSPanel {
                 badge.layer?.cornerRadius = 8
                 tile.addSubview(badge)
             }
-            if expanded && i > 0 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            if expanded && i > 0 && Appearance.motion {
                 let slide = CABasicAnimation(keyPath: "transform.translation.y")
                 slide.fromValue = -18
                 slide.toValue = 0
@@ -154,6 +163,75 @@ private final class HoverStack: NSView {
     override func mouseExited(with event: NSEvent) { onHover?(false) }
 }
 
-private final class PreviewButton: NSButton {
+private final class PreviewButton: NSButton, NSDraggingSource {
+    var shot: ScreenshotPreview.Shot?
+    var dragState: ((Bool) -> Void)?
+    private var exportDirectory: URL?
+
+    override func mouseDown(with event: NSEvent) {
+        guard let shot, let window else { super.mouseDown(with: event); return }
+        let start = event.locationInWindow
+        dragState?(true)
+        while let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            let p = next.locationInWindow
+            if next.type == .leftMouseUp {
+                if bounds.contains(convert(p, from: nil)) { sendAction(action, to: target) }
+                dragState?(false)
+                return
+            }
+            guard hypot(p.x - start.x, p.y - start.y) >= 5 else { continue }
+            do {
+                let (writer, directory) = try DragExport.make(shot)
+                exportDirectory = directory
+                let item = NSDraggingItem(pasteboardWriter: writer)
+                item.setDraggingFrame(bounds, contents: image)
+                beginDraggingSession(with: [item], event: next, source: self)
+            } catch {
+                dragState?(false)
+                Toast.show(NSLocalizedString("Couldn’t prepare screenshot", comment: ""))
+            }
+            return
+        }
+        dragState?(false)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        .copy
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        if let directory = exportDirectory {
+            // Some receivers open the URL asynchronously after accepting the drop.
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + (operation.isEmpty ? 0 : 90)) {
+                try? FileManager.default.removeItem(at: directory)
+            }
+        }
+        exportDirectory = nil
+        dragState?(false)
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+enum DragExport {
+    static func make(_ shot: ScreenshotPreview.Shot) throws -> (NSPasteboardItem, URL) {
+        guard let png = ScreenshotController.pngData(shot.image, scale: shot.scale) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("QuickTab-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        do {
+            let file = dir.appendingPathComponent("QuickTab-" + String(UUID().uuidString.prefix(8)) + ".png")
+            try png.write(to: file, options: .atomic)
+            let item = NSPasteboardItem()
+            guard item.setString(file.absoluteString, forType: .fileURL), item.setData(png, forType: .png) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            return (item, dir)
+        } catch {
+            try? fm.removeItem(at: dir)
+            throw error
+        }
+    }
 }

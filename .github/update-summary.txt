@@ -1,2 +1,2 @@
-Перевод, автоцензура, поиск по тексту и стопка снимков.
-Translation, redaction, text search and stacked previews.
+Живые превью, выделение текста и перетаскивание скриншотов.
+Live previews, text selection and screenshot drag and drop.

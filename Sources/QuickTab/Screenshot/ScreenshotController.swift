@@ -290,9 +290,7 @@ final class ScreenshotController {
 
     func copyColor(_ hex: String, from window: NSWindow?) {
         close(window)
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(hex, forType: .string)
+        guard Clipboard.copy(hex) else { return }
         Toast.show(String(format: NSLocalizedString("Color %@ copied", comment: ""), hex))
     }
 
@@ -303,14 +301,7 @@ final class ScreenshotController {
     }
 
     func copyImage(_ img: CGImage, scale: CGFloat) {
-        let rep = NSBitmapImageRep(cgImage: img)
-        rep.size = NSSize(width: CGFloat(img.width) / scale, height: CGFloat(img.height) / scale)
-        let item = NSPasteboardItem()
-        if let png = rep.representation(using: .png, properties: [:]) { item.setData(png, forType: .png) }
-        if let tiff = rep.tiffRepresentation { item.setData(tiff, forType: .tiff) }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.writeObjects([item])
+        Clipboard.copy(img, scale: scale)
     }
 
     func save(_ img: CGImage, scale: CGFloat) -> URL? {
@@ -335,14 +326,14 @@ final class ScreenshotController {
     // MARK: - Распознавание текста
 
     func recognizeText(_ img: CGImage) {
+        let revision = NSPasteboard.general.changeCount
         ShotText.read(img) { lines in
             guard !lines.isEmpty else {
                 Toast.show(NSLocalizedString("No text found", comment: ""))
                 return
             }
-            let pb = NSPasteboard.general
-            pb.clearContents()
-            pb.setString(lines.map(\.text).joined(separator: "\n"), forType: .string)
+            let text = lines.map(\.text).joined(separator: "\n")
+            guard Clipboard.copy(text, ifUnchangedSince: revision) else { return }
             Toast.show(String(format: NSLocalizedString("Text copied (%ld lines)", comment: ""), lines.count))
         }
     }

@@ -10,6 +10,7 @@ final class HotkeyRecorder: NSObject, NSWindowDelegate {
         let name: String
     }
 
+    var isRecording: Bool { panel != nil }
     private var panel: NSPanel?
     private var label: NSTextField?
     private var monitor: Any?
@@ -50,6 +51,7 @@ final class HotkeyRecorder: NSObject, NSWindowDelegate {
     private func handle(_ e: NSEvent) {
         if e.keyCode == 53 { finish(nil); return }
         let mods = e.modifierFlags.intersection(ScreenshotSettings.modMask)
+        if e.keyCode == HotkeyTap.quitKey && mods == HotkeyTap.quitMods { return }
         let isFunction = ScreenshotSettings.functionKeys[e.keyCode] != nil
         if mods.isEmpty && !isFunction {
             label?.stringValue = NSLocalizedString("At least one modifier is required:\n⌘  ⌥  ⌃  ⇧\n(or a key F1–F20)\n\nEsc — cancel", comment: "")

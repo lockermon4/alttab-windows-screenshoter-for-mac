@@ -23,8 +23,7 @@ enum ImageTools {
                     alert.addButton(withTitle: NSLocalizedString("Cancel", comment: ""))
                     alert.beginSheetModal(for: window) { answer in
                         guard answer == .alertFirstButtonReturn else { return }
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(result, forType: .string)
+                        Clipboard.copy(result)
                     }
                 }
             } catch {
