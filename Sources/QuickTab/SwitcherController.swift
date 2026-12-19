@@ -67,6 +67,7 @@ final class SwitcherController {
             return
         }
         presentPage(s)
+        WindowTracker.shared.checkChromeWindows()
         // Finder owns mouse events during a drag. Sample only while the panel is open.
         lastPointer = NSEvent.pressedMouseButtons & 1 == 0 ? NSEvent.mouseLocation : nil
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in

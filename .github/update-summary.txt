@@ -1,2 +1,2 @@
-Живые превью, выделение текста и перетаскивание скриншотов.
-Live previews, text selection and screenshot drag and drop.
+Исправлены лишние окна «Window» в Google Chrome.
+Fixed extra “Window” cards for Google Chrome.

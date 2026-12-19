@@ -5,6 +5,10 @@ private final class TrackedApp {
     let pid: pid_t
     let element: AXUIElement
     let name: String
+    let isChrome: Bool
+    var chromeCheckScheduled = false
+    var checkedChrome = false
+    var excluded = Set<CGWindowID>()
     var observer: AXObserver?
     var windows: [CGWindowID: WindowInfo] = [:]
     var hidden: Bool
@@ -12,6 +16,7 @@ private final class TrackedApp {
     init(app: NSRunningApplication) {
         pid = app.processIdentifier
         element = AXUIElementCreateApplication(pid)
+        isChrome = app.bundleIdentifier == "com.google.Chrome"
         name = app.localizedName ?? "?"
         hidden = app.isHidden
         AXUIElementSetMessagingTimeout(element, AX.timeout)
@@ -62,6 +67,71 @@ final class WindowTracker {
         on(NSWorkspace.didActivateApplicationNotification) { self.appActivated($0.app) }
         on(NSWorkspace.didHideApplicationNotification) { self.setHidden($0.app, true) }
         on(NSWorkspace.didUnhideApplicationNotification) { self.setHidden($0.app, false) }
+    }
+
+    // Chrome exposes transient panels as ordinary AX windows and sometimes
+    // drops their destroy notifications. Keep them tracked for later title changes.
+    func checkChromeWindows() {
+        ax.async { [weak self] in
+            guard let self else { return }
+            for app in self.apps.values where app.isChrome { self.scheduleChromeCheck(app) }
+        }
+    }
+
+    private func scheduleChromeCheck(_ app: TrackedApp) {
+        guard app.isChrome, !app.chromeCheckScheduled,
+              !app.excluded.isEmpty || app.windows.values.contains(where: { Self.genericTitle($0.title) }) else { return }
+        app.chromeCheckScheduled = true
+        ax.after(0.35) { [weak self, weak app] in
+            guard let self, let app else { return }
+            app.chromeCheckScheduled = false
+            self.checkChrome(app)
+        }
+    }
+
+    private static func genericTitle(_ title: String) -> Bool {
+        let value = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty || value == "Window" || value == "Окно"
+    }
+
+    private func checkChrome(_ app: TrackedApp) {
+        guard let rows = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] else { return }
+        var chrome = [CGWindowID: [String: Any]]()
+        for row in rows where (row[kCGWindowOwnerPID as String] as? pid_t) == app.pid {
+            if let id = row[kCGWindowNumber as String] as? CGWindowID { chrome[id] = row }
+        }
+        guard !chrome.isEmpty else { return }
+        var excluded = Set<CGWindowID>()
+        var absent = Set<CGWindowID>()
+        var generic = 0
+        for w in app.windows.values where Self.genericTitle(w.title) && !w.isMinimized {
+            generic += 1
+            guard let row = chrome[w.id] else {
+                absent.insert(w.id)
+                continue
+            }
+            guard row[kCGWindowIsOnscreen as String] as? Bool != true,
+                  let bounds = row[kCGWindowBounds as String] as? [String: Any],
+                  let height = bounds["Height"] as? CGFloat, height < 100 else { continue }
+            excluded.insert(w.id)
+        }
+        // An off-Space window may be absent from WindowServer. Only discard
+        // a stale entry if Chrome itself no longer lists it either.
+        if !absent.isEmpty, let live = AX.elements(app.element, kAXWindowsAttribute) {
+            for id in absent {
+                guard let old = app.windows[id], !live.contains(where: { CFEqual($0, old.element) }) else { continue }
+                app.windows[id] = nil
+                mru.removeAll { $0 == id }
+            }
+        }
+        if !app.checkedChrome || excluded != app.excluded {
+            NSLog("QuickTab Chrome AX=%ld generic=%ld absent=%ld excluded=%ld", app.windows.count, generic, absent.count, excluded.count)
+            app.checkedChrome = true
+        }
+        if excluded != app.excluded || !absent.isEmpty {
+            app.excluded = excluded
+            publish()
+        }
     }
 
     /// Вызывается контроллером сразу при выборе окна (оптимистично).
@@ -123,6 +193,7 @@ final class WindowTracker {
         }
         if t.observer == nil { t.observer = makeObserver(for: t) }
         refreshWindows(t)
+        if t.isChrome { checkChrome(t); scheduleChromeCheck(t) }
     }
 
     private func removeApp(_ pid: pid_t) {
@@ -141,6 +212,7 @@ final class WindowTracker {
         guard let t = apps[pid] else { return }
         t.hidden = false
         focusChanged(in: t)
+        scheduleChromeCheck(t)
     }
 
     private func setHidden(_ app: NSRunningApplication, _ hidden: Bool) {
@@ -164,6 +236,7 @@ final class WindowTracker {
 
     fileprivate func handle(_ notification: String, element: AXUIElement, pid: pid_t) {
         guard let t = apps[pid] else { return }
+        defer { if t.isChrome { scheduleChromeCheck(t) } }
         switch notification {
         case kAXWindowCreatedNotification:
             registerWindow(element, in: t)
@@ -249,7 +322,7 @@ final class WindowTracker {
             self.publishScheduled = false
             var byID: [CGWindowID: WindowInfo] = [:]
             for t in self.apps.values {
-                for var w in t.windows.values {
+                for var w in t.windows.values where !t.excluded.contains(w.id) || w.isMinimized || !Self.genericTitle(w.title) {
                     w.isAppHidden = t.hidden
                     byID[w.id] = w
                 }
